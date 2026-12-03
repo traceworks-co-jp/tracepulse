@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::template::{TemplateRegistry, VendorOidTemplate, is_valid_oid};
+use super::template::{TemplateRegistry, VendorOidTemplate, is_valid_oid, oid_has_prefix};
 use crate::config::SnmpConfig;
 use crate::error::AppError;
 
@@ -85,6 +85,23 @@ pub struct TemplateState {
     managed: bool,
 }
 
+#[derive(Debug, Serialize)]
+pub struct ProfileCandidate {
+    pub id: String,
+    pub name: String,
+    pub source: String,
+    pub status: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProfileSelection {
+    pub id: String,
+    pub name: String,
+    pub source: String,
+    pub candidates: Vec<ProfileCandidate>,
+    pub generation: i64,
+}
+
 pub fn document(template: &VendorOidTemplate) -> Result<Value, AppError> {
     let mut value = serde_json::to_value(template).map_err(validation)?;
     let map = value
@@ -131,17 +148,83 @@ pub fn export_document(value: &Value) -> Result<String, AppError> {
 }
 
 impl TemplateState {
+    pub fn selection(&self, oid: &str) -> Result<ProfileSelection, AppError> {
+        if !is_valid_oid(oid) {
+            return Err(validation("invalid numeric sysObjectID"));
+        }
+        let selected = self.registry.select(Some(oid));
+        let selected_id = profile_id(selected);
+        let mut matches: Vec<_> = self
+            .registry
+            .templates()
+            .iter()
+            .filter(|template| {
+                !template.selector().is_empty() && oid_has_prefix(oid, &template.selector())
+            })
+            .collect();
+        matches.sort_by_key(|template| std::cmp::Reverse(template.selector().split('.').count()));
+        matches.push(self.registry.select(None));
+        let mut candidates = Vec::new();
+        for template in matches {
+            let id = profile_id(template);
+            let overridden = self.definitions.profiles.contains_key(&id);
+            let source = if overridden {
+                "database"
+            } else {
+                self.baseline.source(&template.selector())
+            };
+            candidates.push(ProfileCandidate {
+                id: id.clone(),
+                name: template.name.clone(),
+                source: source.into(),
+                status: if id == selected_id {
+                    "selected"
+                } else {
+                    "lower_priority"
+                },
+            });
+            if overridden
+                && let Some(base) = self
+                    .baseline
+                    .templates()
+                    .iter()
+                    .find(|base| profile_id(base) == id)
+            {
+                candidates.push(ProfileCandidate {
+                    id,
+                    name: base.name.clone(),
+                    source: self.baseline.source(&base.selector()).into(),
+                    status: "overridden",
+                });
+            }
+        }
+        let source = if self.definitions.profiles.contains_key(&selected_id) {
+            "database"
+        } else {
+            self.baseline.source(&selected.selector())
+        };
+        Ok(ProfileSelection {
+            id: selected_id,
+            name: selected.name.clone(),
+            source: source.into(),
+            candidates,
+            generation: self.generation,
+        })
+    }
+
     pub fn preview(&self, request: PreviewDefinitions) -> Result<Value, AppError> {
         if !is_valid_oid(&request.sys_object_id) {
             return Err(validation("invalid numeric sysObjectID"));
         }
         let candidate = self.build(request.definitions, self.generation)?;
         let template = candidate.registry.select(Some(&request.sys_object_id));
+        let selection = candidate.selection(&request.sys_object_id)?;
         Ok(serde_json::json!({
             "id": profile_id(template),
             "document": document(template)?,
             "common": candidate.definitions.common,
-            "generation": self.generation
+            "generation": self.generation,
+            "selection": selection
         }))
     }
 

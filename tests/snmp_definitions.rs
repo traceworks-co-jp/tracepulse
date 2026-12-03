@@ -2,7 +2,8 @@ use serde_json::json;
 use tracepulse::config::SnmpConfig;
 use tracepulse::db::sqlite::initialize_database;
 use tracepulse::snmp::management::{
-    Definitions, SaveDefinitions, TemplateState, document, export_document, parse_document,
+    Definitions, PreviewDefinitions, SaveDefinitions, TemplateState, document, export_document,
+    parse_document,
 };
 use tracepulse::snmp::template::TemplateRegistry;
 
@@ -12,6 +13,71 @@ fn baseline() -> TemplateState {
             .join("examples")
             .join("custom_templates"),
     ))
+}
+
+#[test]
+fn preview_explains_longest_match_and_same_selector_override() {
+    let generic = baseline().registry.select(None).clone();
+    let bundled: tracepulse::snmp::VendorOidTemplate =
+        toml::from_str("name = 'Bundled model'\nsysObjectID_prefix = '1.3.6.1.4.1.65000.7'")
+            .unwrap();
+    let vendor: tracepulse::snmp::VendorOidTemplate =
+        toml::from_str("name = 'Bundled vendor'\nenterprise_id = 65000").unwrap();
+    let state = TemplateState::new(
+        TemplateRegistry::from_templates(vec![generic, vendor, bundled]).unwrap(),
+    );
+    let mut definitions = Definitions::default();
+    definitions.profiles.insert(
+        "1.3.6.1.4.1.65000".into(),
+        json!({
+            "name": "User vendor", "enterprise_id": 65000
+        }),
+    );
+    definitions.common.cpu_oid = "1.3.6.1.4.1.65000.1.0".into();
+    let preview = |oid: &str| {
+        state
+            .preview(PreviewDefinitions {
+                definitions: definitions.clone(),
+                sys_object_id: oid.into(),
+            })
+            .unwrap()
+    };
+    let model = preview("1.3.6.1.4.1.65000.7.1");
+    let candidates = model["selection"]["candidates"].as_array().unwrap();
+    assert_eq!(model["id"], "1.3.6.1.4.1.65000.7");
+    assert_eq!(candidates[0]["source"], "bundled");
+    assert_eq!(candidates[0]["status"], "selected");
+    assert_eq!(candidates[1]["source"], "database");
+    assert_eq!(candidates[1]["status"], "lower_priority");
+    assert_eq!(candidates[2]["name"], "Bundled vendor");
+    assert_eq!(candidates[2]["status"], "overridden");
+    assert_eq!(candidates[3]["id"], "generic");
+    assert_eq!(model["common"]["cpu_oid"], "1.3.6.1.4.1.65000.1.0");
+    let boundary = preview("1.3.6.1.4.1.65000.70");
+    assert_eq!(boundary["id"], "1.3.6.1.4.1.65000");
+    assert_eq!(boundary["selection"]["source"], "database");
+    assert_eq!(preview("1.3.6.1.4.1.650000.7")["id"], "generic");
+    assert!(state.selection("not-an-oid").is_err());
+    definitions.profiles.insert(
+        "1.3.6.1.4.1.65000.7".into(),
+        json!({"name": "User model", "sysObjectID_prefix": "1.3.6.1.4.1.65000.7"}),
+    );
+    let replaced = state
+        .preview(PreviewDefinitions {
+            definitions,
+            sys_object_id: "1.3.6.1.4.1.65000.7.1".into(),
+        })
+        .unwrap();
+    assert_eq!(replaced["selection"]["source"], "database");
+    assert_eq!(replaced["selection"]["candidates"][0]["name"], "User model");
+    assert_eq!(
+        replaced["selection"]["candidates"][1]["name"],
+        "Bundled model"
+    );
+    assert_eq!(
+        replaced["selection"]["candidates"][1]["status"],
+        "overridden"
+    );
 }
 
 #[test]

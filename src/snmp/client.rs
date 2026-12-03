@@ -3613,6 +3613,113 @@ oid = "1.3.6.1.4.1.65000.4.0"
     }
 
     #[test]
+    fn ix2235_uses_native_percentages_and_signed_chassis_temperature() {
+        let mut client = bundled_client();
+        client.overrides = Some(SnmpConfig {
+            cpu_oid_override: "1.3.6.1.4.1.65000.1.0".into(),
+            memory_oid_override: "1.3.6.1.4.1.65000.2.0".into(),
+            ..SnmpConfig::default()
+        });
+        let sys_oid = "1.3.6.1.4.1.119.1.84.25.1";
+        let mut agent = TemplateAgent::new(vec![
+            ("1.3.6.1.2.1.1.2.0", encoded_oid(sys_oid)),
+            ("1.3.6.1.4.1.119.2.3.84.2.5.1.0", unsigned(0x42, 101)),
+            ("1.3.6.1.4.1.119.2.3.84.2.5.2.0", unsigned(0x42, 36)),
+            ("1.3.6.1.4.1.119.2.3.84.2.6.2.0", unsigned(0x42, 73)),
+            ("1.3.6.1.4.1.119.2.3.84.2.1.1.0", tlv(0x02, &[0xfb])),
+            ("1.3.6.1.4.1.65000.1.0", unsigned(0x42, 98)),
+            ("1.3.6.1.4.1.65000.2.0", unsigned(0x42, 99)),
+        ]);
+        assert_eq!(
+            client
+                .query_cpu_usage(&mut agent.session, Some(sys_oid))
+                .unwrap(),
+            Some(36)
+        );
+        assert_eq!(
+            client
+                .query_memory_usage(&mut agent.session, Some(sys_oid))
+                .unwrap(),
+            Some(73)
+        );
+        let readings = client
+            .query_template_metrics_with_session(&mut agent.session, "mock")
+            .unwrap();
+        assert_eq!(readings.len(), 1);
+        assert_eq!(
+            readings[0].value.as_ref().and_then(|v| v.as_i64()),
+            Some(-5)
+        );
+        assert_eq!(readings[0].unit, "C");
+        assert!(readings[0].error.is_none());
+        let requests = agent.requests.lock().unwrap();
+        assert!(!requests.contains(&parse_oid_string("1.3.6.1.4.1.65000.1.0").unwrap()));
+        assert!(!requests.contains(&parse_oid_string("1.3.6.1.4.1.65000.2.0").unwrap()));
+    }
+
+    #[test]
+    fn ix2235_missing_values_fall_back_to_common_overrides() {
+        let mut client = bundled_client();
+        client.overrides = Some(SnmpConfig {
+            cpu_oid_override: "1.3.6.1.4.1.65000.1.0".into(),
+            memory_oid_override: "1.3.6.1.4.1.65000.2.0".into(),
+            ..SnmpConfig::default()
+        });
+        let mut agent = TemplateAgent::new(vec![
+            ("1.3.6.1.4.1.65000.1.0", unsigned(0x42, 20)),
+            ("1.3.6.1.4.1.65000.2.0", unsigned(0x42, 40)),
+        ]);
+        let sys_oid = Some("1.3.6.1.4.1.119.1.84.25.1");
+        assert_eq!(
+            client.query_cpu_usage(&mut agent.session, sys_oid).unwrap(),
+            Some(20)
+        );
+        assert_eq!(
+            client
+                .query_memory_usage(&mut agent.session, sys_oid)
+                .unwrap(),
+            Some(40)
+        );
+    }
+
+    #[test]
+    fn smart_ups_reads_volts_load_and_replacement_state_without_scaling() {
+        let client = bundled_client();
+        for state in [1, 2] {
+            let mut agent = TemplateAgent::new(vec![
+                ("1.3.6.1.2.1.1.2.0", encoded_oid("1.3.6.1.4.1.318.1.3.2.9")),
+                ("1.3.6.1.4.1.318.1.1.1.3.2.1.0", unsigned(0x42, 100)),
+                ("1.3.6.1.4.1.318.1.1.1.4.2.1.0", unsigned(0x42, 101)),
+                ("1.3.6.1.4.1.318.1.1.1.4.2.3.0", unsigned(0x42, 25)),
+                ("1.3.6.1.4.1.318.1.1.1.2.2.4.0", tlv(0x02, &[state])),
+            ]);
+            let readings = client
+                .query_template_metrics_with_session(&mut agent.session, "mock")
+                .unwrap();
+            let read = |key: &str| {
+                readings
+                    .iter()
+                    .find(|reading| reading.key == key)
+                    .unwrap()
+                    .value
+                    .as_ref()
+                    .and_then(|value| value.as_u64())
+            };
+            assert_eq!(read("ups_input_voltage"), Some(100));
+            assert_eq!(read("ups_output_voltage"), Some(101));
+            assert_eq!(read("ups_output_load"), Some(25));
+            assert_eq!(read("ups_battery_replace"), Some(u64::from(state)));
+        }
+        assert_eq!(
+            client
+                .templates
+                .select(Some("1.3.6.1.4.1.318.1.3.4.1"))
+                .enterprise_id,
+            0
+        );
+    }
+
+    #[test]
     fn rejects_invalid_percentages_instead_of_clamping_or_wrapping() {
         let client = bundled_client();
         let mut agent = TemplateAgent::new(vec![

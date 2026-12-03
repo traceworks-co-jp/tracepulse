@@ -7,6 +7,40 @@ test.beforeEach(async ({ page }) => {
     });
 });
 
+test("device SNMP profile links and explicit identity retry", async ({ page, request }) => {
+    const ip = "192.0.2.240";
+    await request.post("/api/discovery/register", { data: [{ ip, name: "profile-test", community: "public" }] });
+    let identified = false;
+    let attempts = 0;
+    await page.route(`**/api/device/${ip}`, route => route.fulfill({ json: {
+        ip, name: "profile-test", status: "online",
+        sys_object_id: identified ? "1.3.6.1.4.1.1182.2" : null,
+        snmp_profile: identified ? { id: "1.3.6.1.4.1.1182", name: "Yamaha RT Series", source: "bundled", candidates: [], generation: 1 } : null,
+    } }));
+    await page.route("**/api/snmp/probe-sysobjectid", route => {
+        attempts++;
+        if (attempts === 1) return route.fulfill({ status: 400, json: { ok: false, error: "SNMP probe failed" } });
+        identified = true;
+        return route.fulfill({ json: { ok: true, data: { sys_object_id: "1.3.6.1.4.1.1182.2" } } });
+    });
+    try {
+        await page.goto(`/device/${ip}`);
+        const profile = page.locator("#device-snmp-profile");
+        await expect(profile).toContainText("Not collected");
+        await profile.getByRole("button", { name: "Fetch sysObjectID" }).click();
+        await expect(profile.getByRole("alert")).toContainText("SNMP probe failed");
+        await profile.getByRole("button", { name: "Fetch sysObjectID" }).click();
+        await expect(profile).toContainText("Yamaha RT Series");
+        await expect(profile).toContainText("Built-in preset");
+        await expect(profile.getByRole("link", { name: "Review and customize SNMP definitions" })).toHaveAttribute("href", "/settings/snmp?sys_object_id=1.3.6.1.4.1.1182.2");
+        await expect(profile.getByRole("link", { name: "Open SNMP diagnostics" })).toHaveAttribute("href", `/diagnostics?ip=${ip}`);
+        await page.evaluate(() => window.setLanguage?.("ja"));
+        await expect(profile).toContainText("同梱プリセット");
+    } finally {
+        await request.delete(`/api/device/${ip}`);
+    }
+});
+
 test("Japanese bulk naming previews numeric IP order and persists through reload", async ({ page, request }) => {
     const ips = ["192.0.2.210", "192.0.2.202"];
     try {

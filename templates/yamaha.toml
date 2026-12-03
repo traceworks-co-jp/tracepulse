@@ -2,7 +2,10 @@ name = "Yamaha RT Series"
 description = "RT hardware CPU and memory utilization in percent (0-100)"
 enterprise_id = 1182
 
-# Yamaha defines these gauges as 0..100 percent, not hundredths of a percent.
+# YAMAHA-RT-HARDWARE: RT/RTX/NVR native percent (not hundredths).
+# https://www.rtpro.yamaha.co.jp/RT/docs/mib/yamaha-rt-hardware.mib.txt
+# Enterprise selector also matches other Yamaha products; RT OIDs may be absent.
+# SW/WLX support varies; not verified on physical hardware.
 [cpu]
 candidates = [
     "1.3.6.1.4.1.1182.2.1.5.0", # yrhCpuUtil5sec

@@ -1,4 +1,5 @@
 import { showOperationProgress } from "./operation-progress";
+import { profileSource, type ProfileSelection } from "./snmp-profile";
 
 type Json = string | number | boolean | Json[] | { [key: string]: Json };
 type Document = { [key: string]: Json };
@@ -42,6 +43,9 @@ const messages = {
         matchingDevices: "Matching registered devices", commonCondition: "All registered devices (additional OID candidates)",
         scalarHint: "Single-value (scalar) OIDs must end in .0.",
         scaleHint: "Use 0.1 to convert integers in tenths (for example, 455 = 45.5°C).",
+        scopeWarning: "Saving affects every device selected by this profile, not just one device. A longer matching sysObjectID prefix takes priority; generic is the fallback.",
+        selectedMatch: "Selected", lowerMatch: "Lower priority", overriddenMatch: "Replaced by user override",
+        matchOrder: "Matching profiles in priority order",
     },
     ja: {
         title: "OID追加・SNMP監視定義",
@@ -74,6 +78,9 @@ const messages = {
         matchingDevices: "一致する登録機器", commonCondition: "すべての登録機器（追加OID候補）",
         scalarHint: "※単一値（スカラー）のOIDは末尾に .0 を付けてください",
         scaleHint: "※0.1単位の整数（例: 455 = 45.5℃）を換算する場合は 0.1 を指定",
+        scopeWarning: "保存はこの機器だけでなく、このプロファイルが選択されるすべての機器に影響します。より長い sysObjectID プレフィックスの一致が優先され、generic はフォールバックです。",
+        selectedMatch: "選択中", lowerMatch: "優先順位が低い", overriddenMatch: "ユーザー定義で置換",
+        matchOrder: "一致プロファイルの優先順位",
     },
 };
 type Key = keyof typeof messages.en;
@@ -341,6 +348,8 @@ export function initializeTemplateManager(): void {
     let devices: RegisteredDevice[] = [];
     let definitions: Definitions | undefined;
     let selected = "generic";
+    let previewOid = new URLSearchParams(window.location.search).get("sys_object_id") || "";
+    let previewSelection: ProfileSelection | undefined;
     let dirty = false;
     let busy = false;
     let message = "";
@@ -382,6 +391,8 @@ export function initializeTemplateManager(): void {
     };
     const changed = (): void => {
         capture();
+        previewSelection = undefined;
+        root.querySelector("[data-profile-results]")?.remove();
         dirty = true; message = ""; savedMessage = false;
         const status = root.querySelector<HTMLElement>("[data-template-status]");
         if (status) { status.textContent = text("dirty"); status.dataset.state = "dirty"; }
@@ -393,6 +404,11 @@ export function initializeTemplateManager(): void {
         view = loadedView; devices = loadedDevices;
         definitions = clone(view.definitions);
         dirty = false; message = ""; savedMessage = false;
+        if (previewOid) {
+            const result = await api<{ id: string; document: Document; selection: ProfileSelection }>("/api/snmp/definitions/preview", { definitions, sys_object_id: previewOid });
+            selected = result.id;
+            previewSelection = result.selection;
+        }
     };
     const editTree = (value: Json, path: string, update: (value: Json) => void, remove?: () => void, notify = changed, refresh = render): HTMLElement => {
         if (typeof value !== "object") {
@@ -718,13 +734,14 @@ export function initializeTemplateManager(): void {
                 const document = base.value === "@empty" ? { description: "", cpu: { candidates: [] }, memory: {}, sensors: {}, metrics: [], tables: {} } : clone(choices.get(base.value)!.document);
                 const enterprise = /^1\.3\.6\.1\.4\.1\.(\d+)(?=\.|$)/.exec(id);
                 draft.profiles[id] = { ...document, name: name.value.trim(), sysObjectID_prefix: id, enterprise_id: enterprise ? Number(enterprise[1]) : 0 };
-                dirty = true; message = ""; savedMessage = false; capture = () => { };
+                dirty = true; previewSelection = undefined; message = ""; savedMessage = false; capture = () => { };
                 selected = id; node.close(); render();
             };
             updateScope();
             node.showModal();
         }));
         root.append(toolbar);
+        root.append(element("p", text("scopeWarning")));
         const statusBar = element("div"); statusBar.className = "template-status-bar";
         const status = element("p", [dirty ? text("dirty") : "", savedMessage ? text("saved") : message].filter(Boolean).join(" — "));
         status.dataset.templateStatus = ""; status.setAttribute("role", "status");
@@ -805,12 +822,22 @@ export function initializeTemplateManager(): void {
         }
         if (!rows.length) { const empty = element("tr"), cell = element("td", text("empty")); cell.colSpan = 4; empty.append(cell); body.append(empty); }
         table.append(body); scroll.append(table); panel.append(scroll); root.append(panel);
-        const preview = element("details"); preview.append(element("summary", text("preview")));
-        const previewLabel = element("label", text("sysObject")), sysObject = element("input"); sysObject.id = "template-preview-oid"; previewLabel.append(sysObject);
+        const preview = element("details"); preview.open = Boolean(previewSelection); preview.append(element("summary", text("preview")));
+        const previewLabel = element("label", text("sysObject")), sysObject = element("input"); sysObject.id = "template-preview-oid"; sysObject.value = previewOid; previewLabel.append(sysObject);
         preview.append(previewLabel, button(text("preview"), () => {
             const oid = sysObject.value;
-            void run(async () => { const result = await api<{ id: string; document: Document }>("/api/snmp/definitions/preview", { definitions: draft, sys_object_id: oid }); message = `${text("preview")}: ${result.document.name} (${result.id})`; savedMessage = false; }, "previewing");
+            void run(async () => { const result = await api<{ id: string; document: Document; selection: ProfileSelection }>("/api/snmp/definitions/preview", { definitions: draft, sys_object_id: oid }); previewOid = oid; previewSelection = result.selection; message = `${text("preview")}: ${result.document.name} (${result.id})`; savedMessage = false; }, "previewing");
         }));
+        if (previewSelection) {
+            const results = element("div"); results.dataset.profileResults = "";
+            results.append(element("h3", text("matchOrder")));
+            const list = element("ol"); list.dataset.profileCandidates = "";
+            for (const candidate of previewSelection.candidates) {
+                const status = candidate.status === "selected" ? "selectedMatch" : candidate.status === "overridden" ? "overriddenMatch" : "lowerMatch";
+                list.append(element("li", `${text(status)}: ${candidate.name} (${candidate.id}) — ${profileSource(candidate.source)}`));
+            }
+            results.append(list, element("p", text("help"))); preview.append(results);
+        }
         const notes = element("details"); notes.append(element("summary", text("notes")), element("p", text("help")), element("p", text("storage")), element("p", text("disclaimer")));
         root.append(preview, notes);
         if (busy) root.querySelectorAll<HTMLInputElement | HTMLButtonElement | HTMLSelectElement>("input,button,select").forEach(node => { node.disabled = true; });

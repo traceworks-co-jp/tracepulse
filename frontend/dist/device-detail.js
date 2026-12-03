@@ -577,6 +577,18 @@ var TracePulseDeviceDetail = (() => {
     };
   }
 
+  // frontend/src/shared/snmp-profile.ts
+  function profileSource(source) {
+    const ja = localStorage.getItem("tracepulse-lang") === "ja";
+    const labels = {
+      bundled: ["Built-in preset", "\u540C\u68B1\u30D7\u30EA\u30BB\u30C3\u30C8"],
+      database: ["User override", "\u30AB\u30B9\u30BF\u30E0\u7DE8\u96C6\u6E08\u307F"],
+      byo: ["External TOML", "\u5916\u90E8 TOML"],
+      file: ["Original template", "\u5143\u306E\u30C6\u30F3\u30D7\u30EC\u30FC\u30C8"]
+    };
+    return labels[source]?.[ja ? 1 : 0] || source;
+  }
+
   // frontend/src/shared/format.ts
   function formatBps(value) {
     const numericValue = Number(value || 0);
@@ -792,6 +804,47 @@ var TracePulseDeviceDetail = (() => {
       failed: "\u91CD\u8981\u30DD\u30FC\u30C8\u76E3\u8996\u8A2D\u5B9A\u3092\u4FDD\u5B58\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F"
     }
   };
+  var snmpProbePending = false;
+  var snmpProbeError = "";
+  function renderSnmpProfile(device) {
+    const root = document.getElementById("device-snmp-profile");
+    if (!root) return;
+    const ja = localStorage.getItem("tracepulse-lang") === "ja";
+    const oid = device.sys_object_id;
+    const profile = device.snmp_profile;
+    const ip = device.ip || window.DEVICE_IP || "";
+    const settings = oid ? `/settings/snmp?sys_object_id=${encodeURIComponent(oid)}` : "/settings/snmp";
+    root.innerHTML = `<h2>${ja ? "SNMP\u76E3\u8996\u30D7\u30ED\u30D5\u30A1\u30A4\u30EB" : "SNMP monitoring profile"}</h2>
+        <p>sysObjectID: <code>${esc(oid || (ja ? "\u672A\u53D6\u5F97" : "Not collected"))}</code></p>
+        <p>${profile ? `${ja ? "\u81EA\u52D5\u9078\u629E" : "Automatically selected"}: <strong>${esc(profile.name)}</strong> (${esc(profileSource(profile.source))}; ${esc(profile.id)})` : ja ? "\u8B58\u5225\u60C5\u5831\u304C\u306A\u3044\u305F\u3081\u3001\u9069\u7528\u30D7\u30ED\u30D5\u30A1\u30A4\u30EB\u3092\u78BA\u8A8D\u3067\u304D\u307E\u305B\u3093\u3002" : "Profile selection cannot be confirmed without an identity."}</p>
+        <p>${ja ? "\u8868\u793A\u306F\u6700\u5F8C\u306B\u53D6\u5F97\u3057\u305F\u8B58\u5225\u60C5\u5831\u306B\u57FA\u3065\u304D\u307E\u3059\u3002\u9805\u76EE\u306E\u53D6\u5F97\u6210\u529F\u3092\u4FDD\u8A3C\u3059\u308B\u3082\u306E\u3067\u306F\u3042\u308A\u307E\u305B\u3093\u3002" : "Based on the last collected identity; selection does not guarantee successful readings."}</p>
+        <p>${ja ? "\u5B9A\u7FA9\u306E\u7DE8\u96C6\u30FB\u4FDD\u5B58\u306F\u3053\u306E\u6A5F\u5668\u3060\u3051\u3067\u306A\u304F\u3001\u540C\u3058\u30D7\u30EC\u30D5\u30A3\u30C3\u30AF\u30B9\u306B\u4E00\u81F4\u3059\u308B\u3059\u3079\u3066\u306E\u6A5F\u5668\u306B\u5F71\u97FF\u3057\u307E\u3059\u3002" : "Editing and saving a profile affects all devices matching its prefix, not just this device."}</p>
+        <p><a href="${settings}">${ja ? "SNMP\u5B9A\u7FA9\u3092\u78BA\u8A8D\u30FB\u30AB\u30B9\u30BF\u30DE\u30A4\u30BA" : "Review and customize SNMP definitions"}</a> \xB7 <a href="/diagnostics?ip=${encodeURIComponent(ip)}">${ja ? "SNMP\u8A3A\u65AD\u3092\u958B\u304F" : "Open SNMP diagnostics"}</a></p>
+        ${oid ? "" : `<button type="button" id="device-snmp-probe" ${snmpProbePending ? "disabled" : ""}>${ja ? "sysObjectID\u3092\u53D6\u5F97" : "Fetch sysObjectID"}</button><p role="alert" id="device-snmp-probe-error">${esc(snmpProbeError)}</p>`}`;
+    const probe = root.querySelector("#device-snmp-probe");
+    if (probe) probe.onclick = async () => {
+      if (snmpProbePending) return;
+      snmpProbePending = true;
+      snmpProbeError = "";
+      renderSnmpProfile(device);
+      try {
+        const response = await fetch("/api/snmp/probe-sysobjectid", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...window.tracepulseRequestHeaders?.() },
+          body: JSON.stringify({ ip, community: "" })
+        });
+        const result = await response.json();
+        if (!response.ok || !result.ok) throw new Error(result.error || `HTTP ${response.status}`);
+        if (deviceDetailLoading) refreshAfterProbe = true;
+        else loadDeviceDetail();
+      } catch (reason) {
+        snmpProbeError = String(reason);
+      } finally {
+        snmpProbePending = false;
+        if (lastDeviceDetail) renderSnmpProfile(lastDeviceDetail);
+      }
+    };
+  }
   function t(key) {
     return typeof window.t === "function" ? window.t(key) : key;
   }
@@ -1133,7 +1186,10 @@ var TracePulseDeviceDetail = (() => {
     if (lastDeviceDetail) renderInterfaces(lastDeviceDetail.interfaces || []);
   });
   window.addEventListener("tracepulse-language-change", () => {
-    if (lastDeviceDetail) renderInterfaces(lastDeviceDetail.interfaces || []);
+    if (lastDeviceDetail) {
+      renderInterfaces(lastDeviceDetail.interfaces || []);
+      renderSnmpProfile(lastDeviceDetail);
+    }
   });
   function opticalPowerHtml(value) {
     if (typeof value !== "number" || !Number.isFinite(value)) return "N/A";
@@ -1426,6 +1482,7 @@ var TracePulseDeviceDetail = (() => {
     lastDeviceDetail = device;
     window.LAST_DEVICE_DETAIL = device;
     renderHeader(device);
+    renderSnmpProfile(device);
     const ifaces = device.interfaces || [];
     window.IFACE_LABELS = {};
     ifaces.forEach((iface) => {
@@ -1444,6 +1501,7 @@ var TracePulseDeviceDetail = (() => {
     updateLastRefreshed();
   }
   var deviceDetailLoading = false;
+  var refreshAfterProbe = false;
   function loadDeviceDetail() {
     if (deviceDetailLoading) return;
     const refreshing = lastDeviceDetail !== null;
@@ -1488,6 +1546,10 @@ var TracePulseDeviceDetail = (() => {
       if (!historyLoading) document.querySelectorAll(".chart-wrap.is-loading").forEach((element) => element.classList.remove("is-loading"));
       stopProgress();
       deviceDetailLoading = false;
+      if (refreshAfterProbe) {
+        refreshAfterProbe = false;
+        loadDeviceDetail();
+      }
     });
   }
   window.esc = esc;

@@ -1112,6 +1112,10 @@ fn handle_connection(stream: TcpStream, context: ConnectionContext) -> Result<()
         );
     }
 
+    if req.method == "GET" && clean_path == "/settings/snmp" {
+        return respond_html(stream, page_snmp_definitions(web_extension.as_deref()));
+    }
+
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/") | ("GET", "/dashboard") => respond_html(
             stream,
@@ -2179,6 +2183,21 @@ fn api_device_detail(
         Some(id) => id,
         None => return r#"{"error":"device has no id"}"#.to_string(),
     };
+    let sys_object_id = match r.device_sys_object_id(device_id) {
+        Ok(oid) => oid,
+        Err(error) => return serde_json::json!({"error": error.to_string()}).to_string(),
+    };
+    let snmp_profile = match sys_object_id.as_deref() {
+        Some(oid) => match crate::snmp::management::runtime()
+            .read()
+            .map_err(|_| AppError::Validation("template state lock poisoned".into()))
+            .and_then(|state| state.selection(oid))
+        {
+            Ok(selection) => Some(selection),
+            Err(error) => return serde_json::json!({"error": error.to_string()}).to_string(),
+        },
+        None => None,
+    };
 
     let interface_spikes = r
         .get_recent_interface_spikes(device_id, 30)
@@ -2408,7 +2427,7 @@ fn api_device_detail(
     }).collect();
 
     format!(
-        r#"{{"device_id":"{}","ip":"{}","name":"{}","status":"{}","community":"{}","last_seen":"{}","system_metrics":{},"interfaces":[{}],"if_series":[{}],"metrics":[{}],"alerts":[{}],"spikes":[{}],"hardware_sensors":[{}],"template_metrics":{},"template_metrics_error":{},"id":{},"display_name":{},"tags":{}}}"#,
+        r#"{{"device_id":"{}","ip":"{}","name":"{}","status":"{}","community":"{}","last_seen":"{}","system_metrics":{},"interfaces":[{}],"if_series":[{}],"metrics":[{}],"alerts":[{}],"spikes":[{}],"hardware_sensors":[{}],"template_metrics":{},"template_metrics_error":{},"id":{},"display_name":{},"tags":{},"sys_object_id":{},"snmp_profile":{}}}"#,
         escape_json(&device.ip),
         escape_json(&device.ip),
         escape_json(&device.name),
@@ -2432,6 +2451,8 @@ fn api_device_detail(
         serde_json::json!(device.id),
         serde_json::json!(device.display_name),
         serde_json::json!(device.tags),
+        serde_json::json!(sys_object_id),
+        serde_json::json!(snmp_profile),
     )
 }
 
@@ -4218,7 +4239,7 @@ fn page_device_detail(
          <h1 id='dev-title' style='margin:0'>Loading...</h1>\
          <span id='dev-status' class='status-unknown'>unknown</span>\
          <span id='device-refresh' style='font-size:.8rem;color:#64748b;margin-left:auto'>Device data auto-refresh: 30s • Updated: --:--:--</span>\
-         </div><div id='device-identity'></div>");
+         </div><div id='device-identity'></div><section class='detail-section' id='device-snmp-profile' aria-live='polite'></section>");
     let marker = "<button class='btn btn-secondary' onclick=\"openActiveDiagnostic(DEVICE_IP,'ping')\">Ping</button><button class='btn btn-secondary' onclick=\"openActiveDiagnostic(DEVICE_IP,'traceroute')\">Traceroute</button><button class='btn btn-secondary' onclick=\"openActiveDiagnosticWithPortPrompt(DEVICE_IP,'port',80)\">Port Check</button>";
     let extra_buttons = extension.map_or_else(String::new, |provider| {
         provider.device_diagnostics_buttons()
@@ -4557,6 +4578,31 @@ fn page_diagnostics_from_params(
                     "<dt data-i18n='sys_object_id'>sysObjectID</dt><dd><code>{}</code></dd>",
                     escape_html(&sys_object_id)
                 ));
+                if let Some(oid) = report.sys_object_id.as_deref() {
+                    let selection = crate::snmp::management::runtime()
+                        .read()
+                        .map_err(|_| AppError::Validation("template state lock poisoned".into()))
+                        .and_then(|state| state.selection(oid));
+                    match selection {
+                        Ok(selection) => {
+                            let (source_key, source_text) = match selection.source.as_str() {
+                                "database" => ("snmp_profile_override", "User override"),
+                                "byo" => ("snmp_profile_byo", "External TOML"),
+                                _ => ("snmp_profile_builtin", "Built-in preset"),
+                            };
+                            result_html.push_str(&format!(
+                                "<dt data-i18n='snmp_profile_selected'>Automatically selected profile</dt><dd>{} ({})</dd><dt data-i18n='snmp_profile_source'>Definition source</dt><dd data-i18n='{}'>{}</dd>",
+                                escape_html(&selection.name), escape_html(&selection.id), source_key, source_text
+                            ));
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "Cannot determine diagnostic profile");
+                            result_html.push_str(&format!("<dt data-i18n='snmp_profile_unavailable'>Profile selection unavailable</dt><dd>{}</dd>", escape_html(&error.to_string())));
+                        }
+                    }
+                } else {
+                    result_html.push_str("<dt data-i18n='snmp_profile_unavailable'>Profile selection unavailable</dt><dd>N/A</dd>");
+                }
                 result_html.push_str(&format!(
                     "<dt data-i18n='enterprise_id'>Enterprise ID</dt><dd>{}</dd>",
                     escape_html(&enterprise)
@@ -4566,6 +4612,14 @@ fn page_diagnostics_from_params(
                     escape_html(&vendor)
                 ));
                 result_html.push_str("</dl>");
+                if let Some(oid) = report
+                    .sys_object_id
+                    .as_deref()
+                    .filter(|oid| crate::snmp::template::is_valid_oid(oid))
+                {
+                    result_html.push_str(&format!("<p><a href='/settings/snmp?sys_object_id={}' data-i18n='snmp_profile_review'>Review and customize SNMP definitions</a></p>", escape_html(oid)));
+                    result_html.push_str("<p data-i18n='snmp_profile_scope'>Editing this profile affects all devices selected by its sysObjectID prefix, not just this device.</p>");
+                }
                 result_html.push_str("</div>");
                 result_html.push_str("<div class='diag-card'>");
                 result_html.push_str("<h3>Summary</h3>");
@@ -7175,6 +7229,22 @@ mod tests {
         let passive: serde_json::Value = serde_json::from_str(&passive).unwrap();
         assert_eq!(passive["template_metrics"], serde_json::json!([]));
         assert!(passive["template_metrics_error"].is_null());
+        assert!(passive["sys_object_id"].is_null());
+        assert!(passive["snmp_profile"].is_null());
+        repository
+            .lock()
+            .unwrap()
+            .save_device_sys_object_id("192.0.2.1", "1.3.6.1.4.1.1182.2")
+            .unwrap();
+        let identified: serde_json::Value = serde_json::from_str(&super::api_device_detail(
+            "192.0.2.1",
+            &repository,
+            &Arc::new(Mutex::new(AppConfig::default())),
+            false,
+        ))
+        .unwrap();
+        assert_eq!(identified["sys_object_id"], "1.3.6.1.4.1.1182.2");
+        assert!(identified["snmp_profile"]["id"].is_string());
 
         assert!(html.contains("id='traffic-protocols-section' style='display:none'"));
         let extended = page_device_detail("192.0.2.1", &repository, Some(&ExtraDiagnostics));

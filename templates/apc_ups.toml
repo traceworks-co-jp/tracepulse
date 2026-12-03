@@ -1,0 +1,37 @@
+name = "APC Smart-UPS"
+description = "PowerNet Smart-UPS voltage, output load and battery replacement indicator"
+sysObjectID_prefix = "1.3.6.1.4.1.318.1.3.2"
+enterprise_id = 318
+
+# Smart-UPS system identifiers and UPS scalar objects: PowerNet-MIB.
+# https://www.se.com/us/en/download/document/APC_POWERNETMIB_EN/
+# Integer volts and percent; no high-precision 0.1 scaling.
+# Not verified on physical hardware; supported objects vary by device.
+
+[[metrics]]
+key = "ups_input_voltage"
+oid = "1.3.6.1.4.1.318.1.1.1.3.2.1.0"
+unit = "V"
+label = "UPS Input Voltage"
+data_type = "gauge"
+
+[[metrics]]
+key = "ups_output_voltage"
+oid = "1.3.6.1.4.1.318.1.1.1.4.2.1.0"
+unit = "V"
+label = "UPS Output Voltage"
+data_type = "gauge"
+
+[[metrics]]
+key = "ups_output_load"
+oid = "1.3.6.1.4.1.318.1.1.1.4.2.3.0"
+unit = "percent"
+label = "UPS Output Load"
+data_type = "gauge"
+
+[[metrics]]
+key = "ups_battery_replace"
+oid = "1.3.6.1.4.1.318.1.1.1.2.2.4.0"
+unit = "state"
+label = "Battery Replacement (1: no, 2: yes)"
+data_type = "gauge"

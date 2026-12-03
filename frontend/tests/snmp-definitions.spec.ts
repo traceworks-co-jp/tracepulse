@@ -39,6 +39,18 @@ async function addItem(page: Page, category: string, label: string) {
     return page.getByRole("dialog");
 }
 
+test("deep link selects the actual matching profile and explains precedence", async ({ page }) => {
+    const oid = "1.3.6.1.4.1.12356.101.1";
+    await page.goto(`/settings/snmp?sys_object_id=${oid}`);
+    await expect(page.locator("#template-profile")).toHaveValue("1.3.6.1.4.1.12356.101");
+    const candidates = page.locator("[data-profile-candidates]");
+    await expect(candidates).toContainText("Selected: Fortinet FortiGate");
+    await expect(candidates).toContainText("Built-in preset");
+    await expect(candidates).toContainText("Lower priority: Generic RFC Network Device");
+    await expect(page.locator("#snmp-definitions")).toContainText("not just one device");
+    await expect(page.locator("#snmp-definitions")).toContainText("CPU/memory use the template first, then the common OID");
+});
+
 for (const language of ["en", "ja"] as const) {
     test(`save feedback and edited rows are visible and dismissible in ${language}`, async ({ page, request }) => {
         const view = (await (await request.get("/api/snmp/definitions")).json()).data;

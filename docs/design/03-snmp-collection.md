@@ -81,6 +81,11 @@ TOML入出力にも認証情報は含めない。
   DBとTOMLへの二重書き込みはしない。BYOファイルの直接編集には再起動が必要。
 - sysObjectIDによる選択プレビューは保存前の定義をサーバー側の実際の選択処理で検証する。
   実機の応答確認には、作成モーダルの即時取得、または既存のSNMP診断を利用する。
+- 機器詳細は最後に保存したsysObjectIDに基づく選択プロファイルと定義元を示す。
+  未取得時は明示的に取得でき、定義・診断へ移動できる。選択は取得成功を保証しない。
+  プレビューは一致した候補を優先順に表示し、同じセレクターのユーザー定義による
+  ファイル定義の置換も区別する。より長い同梱セレクターが短いユーザー定義より優先され得る。
+  プロファイル保存は単一機器ではなく選択条件に一致する機器全体に影響する。
 
 API:
 
@@ -173,15 +178,20 @@ v3_priv_password = "replace-with-privacy-password"
 CDP のベンダー固有 OID 照会は監視メトリクスと分離した既存トポロジー機能として継続する。
 対応ベンダーの CPU・メモリ・環境センサーは、sysObjectID で選択した TOML に従って取得する。ベンダー別のハードコードされたメトリクスプローブは追加しない。
 機器が公開していない CPU・メモリ・センサー値は N/A とし、正常値を捏造しない。
+generic のメモリ計算は hrStorage の全行から最大容量の行を選ぶため、RAM 以外の
+ファイルシステム等が最大の場合は物理メモリ使用率とは限らない。UCD-SNMP-MIB の
+CPU・メモリ OID は generic に含まれず、SNMP agent の設定・公開範囲にも依存する。
 
 ### 同梱ベンダーテンプレート
 
-標準定義と次の 11 定義をバイナリに埋め込む。外部 `templates/` の配置は不要で、編集しても内蔵定義は変わらない。
+標準定義と次の 13 定義をバイナリに埋め込む。外部 `templates/` の配置は不要で、編集しても内蔵定義は変わらない。
 
 | 定義 | 自動選択 | CPU | メモリ | センサー |
 | --- | --- | --- | --- | --- |
 | [`cisco.toml`](../../templates/cisco.toml) | enterprise 9 | 1分平均: Total1minRev → Core1min → avgBusy1 | Enhanced MemPool → 旧 MemPool | FRU 電源状態、ENTITY の名前 |
 | [`yamaha.toml`](../../templates/yamaha.toml) | enterprise 1182 | 5秒 → 1分 → 5分 | yrhMemoryUtil の利用率 | 標準センサーのみ |
+| [`nec_ix.toml`](../../templates/nec_ix.toml) | IX2235 系 `1.3.6.1.4.1.119.1.84.25` | 1秒 → 5秒 → 1分 | ヒープ使用率（物理メモリ全体とは限らない） | 筐体温度を追加メトリクス表示 |
+| [`apc_ups.toml`](../../templates/apc_ups.toml) | Smart-UPS `1.3.6.1.4.1.318.1.3.2` | 標準フォールバック | 標準フォールバック | 入出力電圧、出力負荷率、電池交換状態を追加メトリクス表示 |
 | [`juniper.toml`](../../templates/juniper.toml) | enterprise 2636 | jnxOperatingCPU | jnxOperatingBuffer の利用率 | Operating 温度、名前で分類した FRU 電源・ファン |
 | [`fortinet.toml`](../../templates/fortinet.toml) | sysObjectID prefix `1.3.6.1.4.1.12356.101` | `fgSysCpuUsage` | `fgSysMemUsage` | 標準センサー収集、`fgSysSesCount` を追加メトリクス表示 |
 | [`mikrotik.toml`](../../templates/mikrotik.toml) | enterprise 14988 | HOST-RESOURCES `hrProcessorLoad` | 標準フォールバック | MIBの電圧・CPU温度を0.1単位の追加メトリクス表示 |
@@ -195,6 +205,8 @@ CDP のベンダー固有 OID 照会は監視メトリクスと分離した既�
 - CPU は候補順で最初に有効値がある OID を採用する。Cisco・Juniper のテーブル内は 0〜100 の有効行の最大値を使い、未対応コンポーネントの先頭 0 行だけで全体を判定しない。これは全 CPU の平均ではない。
 - Cisco メモリは各ソース内で used と free を**完全な行キー**で結合し、有効な最大容量プールを選ぶ。Enhanced MemPool は 2 要素インデックスを保持する。該当ソースから利用率と used bytes を計算し、取得不可・容量ゼロなら旧 MemPool、さらに HOST-RESOURCES へフォールバックする。プールを合算した総メモリ量ではない。
 - Yamaha の各 CPU・メモリ gauge は公式定義で 0〜100 の百分率。snmp_exporter の `scale: 0.01` を転記すると割合になるため適用しない。enterprise 1182 全体を識別対象とするので、RT hardware OID 未対応の機器では標準監視へフォールバックする。
+- NEC IX2235 系の識別子と scalar は [PICO-SMI-ID](https://jpn.nec.com/univerge/ix/Manual/MIB/PICO-SMI-ID-MIB.txt) / [PICO-SMI](https://jpn.nec.com/univerge/ix/Manual/MIB/PICO-SMI-MIB.txt) を参照。実機未検証であり、未対応 OID は取得できない。新しい同梱セレクターは、より短いユーザー定義より最長一致で優先される。同じセレクターまたはより長いユーザー定義で変更できる。
+- APC Smart-UPS は [PowerNet-MIB](https://www.se.com/us/en/download/document/APC_POWERNETMIB_EN/) の整数電圧・負荷率と交換状態を使用する。交換状態は数値（1: 不要、2: 必要）で、センサー警報ではない。実機未検証。電池残量は未対応時に 0、旧温度は未対応時に 255 を返し得るため採用しない。別の製品識別子の UPS は対象外。NEC と同様、より短いユーザー定義より新しい同梱セレクターが優先される。
 - Juniper CPU・メモリは各 Operating テーブルの最大有効利用率で、同じコンポーネントの値とは限らない。メモリに heap は混在させず、Buffer 利用率をバイト数に変換しない。使用バイト数は独立に取得可能な標準 hrStorage のみを使う。Operating・FRU の 4 要素インデックスを保持する。
 - Juniper の FRU は `power / pem / psu` または `fan` を名前に含む行だけ分類する。Routing Engine 等を電源として表示しない。名前の取得失敗・未一致行はこの分類から除外する。Online(6) は正常、Offline(8) はアラーム、それ以外は注意表示とする。
 - Cisco FRU の On(2) は正常。Administratively off(3) は故障扱いにせず注意表示、電力拒否・環境停止・故障等はアラームとする。状態だけのセンサーに V / rpm 等の測定単位を付けない。
@@ -414,7 +426,7 @@ out_octets = "1.3.6.1.2.1.2.2.1.16"
 - `[[metrics]]` の各 `oid` をスカラー GET する。インスタンス `.0` またはテーブルの具体的な行インデックスまで指定する。自動的に `.0` を補完しない。
 - Integer / Gauge32 / Counter32 / Counter64 / TimeTicks を数値として受け付ける。ゼロ・負数を有効な測定値として維持する。文字列を数値へ暗黙変換しない。利用中の SNMP ライブラリは 9 バイトの符号付き BER 整数として符号化された Counter64（2^63 以上）を復号できないため、その場合は取得エラーとなる。
 - `data_type` は表示・API 上の種別。counter は累積の現在値であり、自動レート変換しない。
-- 機器詳細ダッシュボードの **Template Metrics** にラベル・現在値・単位を表示する。ページ更新時に取得し、独自メトリクスの履歴保存・閾値アラート・予測評価は行わない。
+- 機器詳細ダッシュボードの **Template Metrics** にラベル・現在値・単位を表示する。ページ更新時にも取得する。定期ポーリングで取得成功した値は `template_metric_samples` に履歴保存するが、独自メトリクスの閾値アラート・予測評価は行わない。
 - API `/api/device/<ip>` は `template_metrics` 配列に `key / label / oid / unit / data_type / value / value_text / error` を返す。`value_text` は復号済みの Counter64 をブラウザでも桁落ちさせず表示するための文字列表現。取得失敗時は `value: null` とエラーを返し、画面には N/A とエラーを表示する。機器識別等の失敗は `template_metrics_error` に返す。拡張機能による passive モードでは SNMP を行わない。
 - ベンダーの CPU を既存 CPU チャート・アラートにも利用する場合は、下記の `[cpu]` を設定する。`key = "cpu_usage"` だけでは既存チャートへ自動割当しない。
 

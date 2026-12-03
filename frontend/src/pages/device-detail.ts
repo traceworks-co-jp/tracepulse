@@ -2,6 +2,7 @@ import { esc as escapeHtml } from "../shared/escape";
 import { deviceLabel, editDeviceMetadata, metadataText } from "../shared/device-metadata";
 import { interfaceStatusClass } from "../shared/status";
 import { initializeRefreshIndicator, showRefreshIndicator } from "../shared/refresh-indicator";
+import { profileSource, type ProfileSelection } from "../shared/snmp-profile";
 import {
     fmtNum,
     fmtTime,
@@ -195,8 +196,52 @@ interface DeviceDetail {
     hardware_sensors?: HardwareSensor[];
     template_metrics?: TemplateMetric[];
     template_metrics_error?: string | null;
+    sys_object_id?: string | null;
+    snmp_profile?: ProfileSelection | null;
     spikes?: InterfaceSpike[];
     alerts?: AlertRow[];
+}
+
+let snmpProbePending = false;
+let snmpProbeError = "";
+
+function renderSnmpProfile(device: DeviceDetail): void {
+    const root = document.getElementById("device-snmp-profile");
+    if (!root) return;
+    const ja = localStorage.getItem("tracepulse-lang") === "ja";
+    const oid = device.sys_object_id;
+    const profile = device.snmp_profile;
+    const ip = device.ip || window.DEVICE_IP || "";
+    const settings = oid ? `/settings/snmp?sys_object_id=${encodeURIComponent(oid)}` : "/settings/snmp";
+    root.innerHTML = `<h2>${ja ? "SNMP監視プロファイル" : "SNMP monitoring profile"}</h2>
+        <p>sysObjectID: <code>${escapeHtml(oid || (ja ? "未取得" : "Not collected"))}</code></p>
+        <p>${profile ? `${ja ? "自動選択" : "Automatically selected"}: <strong>${escapeHtml(profile.name)}</strong> (${escapeHtml(profileSource(profile.source))}; ${escapeHtml(profile.id)})` : (ja ? "識別情報がないため、適用プロファイルを確認できません。" : "Profile selection cannot be confirmed without an identity.")}</p>
+        <p>${ja ? "表示は最後に取得した識別情報に基づきます。項目の取得成功を保証するものではありません。" : "Based on the last collected identity; selection does not guarantee successful readings."}</p>
+        <p>${ja ? "定義の編集・保存はこの機器だけでなく、同じプレフィックスに一致するすべての機器に影響します。" : "Editing and saving a profile affects all devices matching its prefix, not just this device."}</p>
+        <p><a href="${settings}">${ja ? "SNMP定義を確認・カスタマイズ" : "Review and customize SNMP definitions"}</a> · <a href="/diagnostics?ip=${encodeURIComponent(ip)}">${ja ? "SNMP診断を開く" : "Open SNMP diagnostics"}</a></p>
+        ${oid ? "" : `<button type="button" id="device-snmp-probe" ${snmpProbePending ? "disabled" : ""}>${ja ? "sysObjectIDを取得" : "Fetch sysObjectID"}</button><p role="alert" id="device-snmp-probe-error">${escapeHtml(snmpProbeError)}</p>`}`;
+    const probe = root.querySelector<HTMLButtonElement>("#device-snmp-probe");
+    if (probe) probe.onclick = async () => {
+        if (snmpProbePending) return;
+        snmpProbePending = true;
+        snmpProbeError = "";
+        renderSnmpProfile(device);
+        try {
+            const response = await fetch("/api/snmp/probe-sysobjectid", {
+                method: "POST", headers: { "Content-Type": "application/json", ...window.tracepulseRequestHeaders?.() },
+                body: JSON.stringify({ ip, community: "" }),
+            });
+            const result = await response.json() as { ok?: boolean; error?: string };
+            if (!response.ok || !result.ok) throw new Error(result.error || `HTTP ${response.status}`);
+            if (deviceDetailLoading) refreshAfterProbe = true;
+            else loadDeviceDetail();
+        } catch (reason) {
+            snmpProbeError = String(reason);
+        } finally {
+            snmpProbePending = false;
+            if (lastDeviceDetail) renderSnmpProfile(lastDeviceDetail);
+        }
+    };
 }
 
 interface SettingsResponse {
@@ -725,7 +770,7 @@ export function renderInterfaces(ifaces: DeviceInterface[] = []): void {
 }
 
 window.addEventListener("tracepulse-role-change", () => { if (lastDeviceDetail) renderInterfaces(lastDeviceDetail.interfaces || []); });
-window.addEventListener("tracepulse-language-change", () => { if (lastDeviceDetail) renderInterfaces(lastDeviceDetail.interfaces || []); });
+window.addEventListener("tracepulse-language-change", () => { if (lastDeviceDetail) { renderInterfaces(lastDeviceDetail.interfaces || []); renderSnmpProfile(lastDeviceDetail); } });
 
 function opticalPowerHtml(value?: number | null): string {
     if (typeof value !== "number" || !Number.isFinite(value)) return "N/A";
@@ -1104,6 +1149,7 @@ export function renderDetail(device: DeviceDetail): void {
     lastDeviceDetail = device;
     window.LAST_DEVICE_DETAIL = device;
     renderHeader(device);
+    renderSnmpProfile(device);
     const ifaces = device.interfaces || [];
     window.IFACE_LABELS = {};
     ifaces.forEach((iface) => {
@@ -1123,6 +1169,7 @@ export function renderDetail(device: DeviceDetail): void {
 }
 
 let deviceDetailLoading = false;
+let refreshAfterProbe = false;
 
 export function loadDeviceDetail(): void {
     if (deviceDetailLoading) return;
@@ -1172,6 +1219,7 @@ export function loadDeviceDetail(): void {
             if (!historyLoading) document.querySelectorAll(".chart-wrap.is-loading").forEach(element => element.classList.remove("is-loading"));
             stopProgress();
             deviceDetailLoading = false;
+            if (refreshAfterProbe) { refreshAfterProbe = false; loadDeviceDetail(); }
         });
 }
 

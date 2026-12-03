@@ -29,6 +29,18 @@ var TracePulseSnmpDefinitions = (() => {
     };
   }
 
+  // frontend/src/shared/snmp-profile.ts
+  function profileSource(source) {
+    const ja = localStorage.getItem("tracepulse-lang") === "ja";
+    const labels = {
+      bundled: ["Built-in preset", "\u540C\u68B1\u30D7\u30EA\u30BB\u30C3\u30C8"],
+      database: ["User override", "\u30AB\u30B9\u30BF\u30E0\u7DE8\u96C6\u6E08\u307F"],
+      byo: ["External TOML", "\u5916\u90E8 TOML"],
+      file: ["Original template", "\u5143\u306E\u30C6\u30F3\u30D7\u30EC\u30FC\u30C8"]
+    };
+    return labels[source]?.[ja ? 1 : 0] || source;
+  }
+
   // frontend/src/shared/template-manager.ts
   var messages = {
     en: {
@@ -115,7 +127,12 @@ var TracePulseSnmpDefinitions = (() => {
       matchingDevices: "Matching registered devices",
       commonCondition: "All registered devices (additional OID candidates)",
       scalarHint: "Single-value (scalar) OIDs must end in .0.",
-      scaleHint: "Use 0.1 to convert integers in tenths (for example, 455 = 45.5\xB0C)."
+      scaleHint: "Use 0.1 to convert integers in tenths (for example, 455 = 45.5\xB0C).",
+      scopeWarning: "Saving affects every device selected by this profile, not just one device. A longer matching sysObjectID prefix takes priority; generic is the fallback.",
+      selectedMatch: "Selected",
+      lowerMatch: "Lower priority",
+      overriddenMatch: "Replaced by user override",
+      matchOrder: "Matching profiles in priority order"
     },
     ja: {
       title: "OID\u8FFD\u52A0\u30FBSNMP\u76E3\u8996\u5B9A\u7FA9",
@@ -201,7 +218,12 @@ var TracePulseSnmpDefinitions = (() => {
       matchingDevices: "\u4E00\u81F4\u3059\u308B\u767B\u9332\u6A5F\u5668",
       commonCondition: "\u3059\u3079\u3066\u306E\u767B\u9332\u6A5F\u5668\uFF08\u8FFD\u52A0OID\u5019\u88DC\uFF09",
       scalarHint: "\u203B\u5358\u4E00\u5024\uFF08\u30B9\u30AB\u30E9\u30FC\uFF09\u306EOID\u306F\u672B\u5C3E\u306B .0 \u3092\u4ED8\u3051\u3066\u304F\u3060\u3055\u3044",
-      scaleHint: "\u203B0.1\u5358\u4F4D\u306E\u6574\u6570\uFF08\u4F8B: 455 = 45.5\u2103\uFF09\u3092\u63DB\u7B97\u3059\u308B\u5834\u5408\u306F 0.1 \u3092\u6307\u5B9A"
+      scaleHint: "\u203B0.1\u5358\u4F4D\u306E\u6574\u6570\uFF08\u4F8B: 455 = 45.5\u2103\uFF09\u3092\u63DB\u7B97\u3059\u308B\u5834\u5408\u306F 0.1 \u3092\u6307\u5B9A",
+      scopeWarning: "\u4FDD\u5B58\u306F\u3053\u306E\u6A5F\u5668\u3060\u3051\u3067\u306A\u304F\u3001\u3053\u306E\u30D7\u30ED\u30D5\u30A1\u30A4\u30EB\u304C\u9078\u629E\u3055\u308C\u308B\u3059\u3079\u3066\u306E\u6A5F\u5668\u306B\u5F71\u97FF\u3057\u307E\u3059\u3002\u3088\u308A\u9577\u3044 sysObjectID \u30D7\u30EC\u30D5\u30A3\u30C3\u30AF\u30B9\u306E\u4E00\u81F4\u304C\u512A\u5148\u3055\u308C\u3001generic \u306F\u30D5\u30A9\u30FC\u30EB\u30D0\u30C3\u30AF\u3067\u3059\u3002",
+      selectedMatch: "\u9078\u629E\u4E2D",
+      lowerMatch: "\u512A\u5148\u9806\u4F4D\u304C\u4F4E\u3044",
+      overriddenMatch: "\u30E6\u30FC\u30B6\u30FC\u5B9A\u7FA9\u3067\u7F6E\u63DB",
+      matchOrder: "\u4E00\u81F4\u30D7\u30ED\u30D5\u30A1\u30A4\u30EB\u306E\u512A\u5148\u9806\u4F4D"
     }
   };
   var text = (key) => messages[localStorage.getItem("tracepulse-lang") === "ja" ? "ja" : "en"][key];
@@ -485,6 +507,8 @@ var TracePulseSnmpDefinitions = (() => {
     let devices = [];
     let definitions;
     let selected = "generic";
+    let previewOid = new URLSearchParams(window.location.search).get("sys_object_id") || "";
+    let previewSelection;
     let dirty = false;
     let busy = false;
     let message = "";
@@ -545,6 +569,8 @@ var TracePulseSnmpDefinitions = (() => {
     };
     const changed = () => {
       capture();
+      previewSelection = void 0;
+      root.querySelector("[data-profile-results]")?.remove();
       dirty = true;
       message = "";
       savedMessage = false;
@@ -564,6 +590,11 @@ var TracePulseSnmpDefinitions = (() => {
       dirty = false;
       message = "";
       savedMessage = false;
+      if (previewOid) {
+        const result = await api("/api/snmp/definitions/preview", { definitions, sys_object_id: previewOid });
+        selected = result.id;
+        previewSelection = result.selection;
+      }
     };
     const editTree = (value, path, update, remove, notify = changed, refresh = render) => {
       if (typeof value !== "object") {
@@ -1123,6 +1154,7 @@ var TracePulseSnmpDefinitions = (() => {
           const enterprise = /^1\.3\.6\.1\.4\.1\.(\d+)(?=\.|$)/.exec(id);
           draft.profiles[id] = { ...document2, name: name.value.trim(), sysObjectID_prefix: id, enterprise_id: enterprise ? Number(enterprise[1]) : 0 };
           dirty = true;
+          previewSelection = void 0;
           message = "";
           savedMessage = false;
           capture = () => {
@@ -1135,6 +1167,7 @@ var TracePulseSnmpDefinitions = (() => {
         node.showModal();
       }));
       root.append(toolbar);
+      root.append(element("p", text("scopeWarning")));
       const statusBar = element("div");
       statusBar.className = "template-status-bar";
       const status = element("p", [dirty ? text("dirty") : "", savedMessage ? text("saved") : message].filter(Boolean).join(" \u2014 "));
@@ -1289,18 +1322,35 @@ var TracePulseSnmpDefinitions = (() => {
       panel.append(scroll);
       root.append(panel);
       const preview = element("details");
+      preview.open = Boolean(previewSelection);
       preview.append(element("summary", text("preview")));
       const previewLabel = element("label", text("sysObject")), sysObject = element("input");
       sysObject.id = "template-preview-oid";
+      sysObject.value = previewOid;
       previewLabel.append(sysObject);
       preview.append(previewLabel, button(text("preview"), () => {
         const oid = sysObject.value;
         void run(async () => {
           const result = await api("/api/snmp/definitions/preview", { definitions: draft, sys_object_id: oid });
+          previewOid = oid;
+          previewSelection = result.selection;
           message = `${text("preview")}: ${result.document.name} (${result.id})`;
           savedMessage = false;
         }, "previewing");
       }));
+      if (previewSelection) {
+        const results = element("div");
+        results.dataset.profileResults = "";
+        results.append(element("h3", text("matchOrder")));
+        const list = element("ol");
+        list.dataset.profileCandidates = "";
+        for (const candidate of previewSelection.candidates) {
+          const status2 = candidate.status === "selected" ? "selectedMatch" : candidate.status === "overridden" ? "overriddenMatch" : "lowerMatch";
+          list.append(element("li", `${text(status2)}: ${candidate.name} (${candidate.id}) \u2014 ${profileSource(candidate.source)}`));
+        }
+        results.append(list, element("p", text("help")));
+        preview.append(results);
+      }
       const notes = element("details");
       notes.append(element("summary", text("notes")), element("p", text("help")), element("p", text("storage")), element("p", text("disclaimer")));
       root.append(preview, notes);

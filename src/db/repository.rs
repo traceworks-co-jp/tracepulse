@@ -72,6 +72,17 @@ fn alert_filter_clause(filter: &AlertHistoryFilter, include_status: bool) -> (St
 }
 
 impl Repository {
+    pub fn device_sys_object_id(&self, device_id: i64) -> Result<Option<String>, AppError> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT sys_object_id FROM device_snmp_identity WHERE device_id = ?1",
+                [device_id],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     pub fn database_path(&self) -> Option<&str> {
         self.connection
             .path()

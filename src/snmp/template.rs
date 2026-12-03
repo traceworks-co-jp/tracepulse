@@ -624,7 +624,7 @@ impl VendorOidTemplate {
     }
 }
 
-fn oid_has_prefix(oid: &str, prefix: &str) -> bool {
+pub(crate) fn oid_has_prefix(oid: &str, prefix: &str) -> bool {
     let oid = oid.trim_start_matches('.');
     let prefix = prefix.trim_matches('.');
     oid == prefix
@@ -673,6 +673,8 @@ impl TemplateRegistry {
             include_str!("../../templates/generic.toml"),
             include_str!("../../templates/cisco.toml"),
             include_str!("../../templates/yamaha.toml"),
+            include_str!("../../templates/nec_ix.toml"),
+            include_str!("../../templates/apc_ups.toml"),
             include_str!("../../templates/juniper.toml"),
             include_str!("../../templates/fortinet.toml"),
             include_str!("../../templates/mikrotik.toml"),
@@ -925,7 +927,7 @@ mod tests {
             .map(|entry| entry.unwrap().path())
             .filter(|path| path.extension().is_some_and(|ext| ext == "toml"))
             .collect();
-        assert_eq!(files.len(), 12);
+        assert_eq!(files.len(), 14);
         for file in &files {
             toml::from_str::<VendorOidTemplate>(&std::fs::read_to_string(file).unwrap()).unwrap();
         }
@@ -1120,6 +1122,66 @@ data_type = "gauge"
     }
 
     #[test]
+    fn ix2235_selection_respects_boundaries_and_custom_overrides() {
+        let dir = TestDirectory::new();
+        dir.write(
+            "broad.toml",
+            "name = 'NEC user'\nsysObjectID_prefix = '1.3.6.1.4.1.119'",
+        );
+        let registry = TemplateRegistry::load(&dir.0);
+        assert_eq!(
+            registry.select(Some("1.3.6.1.4.1.119.1.84.25.1")).name,
+            "NEC UNIVERGE IX2235 Series"
+        );
+        assert_eq!(
+            registry.select(Some("1.3.6.1.4.1.119.1.84.250.1")).name,
+            "NEC user"
+        );
+        dir.write(
+            "exact.toml",
+            "name = 'IX user'\nsysObjectID_prefix = '1.3.6.1.4.1.119.1.84.25'",
+        );
+        dir.write(
+            "model.toml",
+            "name = 'IX model user'\nsysObjectID_prefix = '1.3.6.1.4.1.119.1.84.25.1'",
+        );
+        let registry = TemplateRegistry::load(&dir.0);
+        assert_eq!(
+            registry.select(Some("1.3.6.1.4.1.119.1.84.25.2")).name,
+            "IX user"
+        );
+        assert_eq!(
+            registry.select(Some("1.3.6.1.4.1.119.1.84.25.1")).name,
+            "IX model user"
+        );
+        assert_eq!(registry.select(Some("1.3.6.1.4.1.120.1")).enterprise_id, 0);
+    }
+
+    #[test]
+    fn smart_ups_selector_does_not_replace_other_apc_devices_or_user_profile() {
+        let dir = TestDirectory::new();
+        dir.write("apc.toml", "name = 'APC user'\nenterprise_id = 318");
+        let registry = TemplateRegistry::load(&dir.0);
+        assert_eq!(
+            registry.select(Some("1.3.6.1.4.1.318.1.3.2.9")).name,
+            "APC Smart-UPS"
+        );
+        assert_eq!(
+            registry.select(Some("1.3.6.1.4.1.318.1.3.4.1")).name,
+            "APC user"
+        );
+        dir.write(
+            "smart.toml",
+            "name = 'Smart user'\nsysObjectID_prefix = '1.3.6.1.4.1.318.1.3.2'",
+        );
+        let registry = TemplateRegistry::load(&dir.0);
+        assert_eq!(
+            registry.select(Some("1.3.6.1.4.1.318.1.3.2.9")).name,
+            "Smart user"
+        );
+    }
+
+    #[test]
     fn ignores_invalid_files_and_resolves_duplicates_deterministically() {
         let dir = TestDirectory::new();
         dir.write("a.toml", "name = 'First'\nenterprise_id = 65000");
@@ -1136,7 +1198,7 @@ data_type = "gauge"
             "name = 'Bad'\nenterprise_id = 65001\n[cpu]\ncandidates = ['IF-MIB::ifIndex']",
         );
         let registry = TemplateRegistry::load(&dir.0);
-        assert_eq!(registry.templates.len(), 13);
+        assert_eq!(registry.templates.len(), 15);
         assert_eq!(registry.select(Some("1.3.6.1.4.1.65000.1")).name, "First");
         assert_eq!(
             registry.select(Some("1.3.6.1.4.1.65001.1")).enterprise_id,
