@@ -1345,6 +1345,37 @@ var TracePulseDashboard = (() => {
   var finishTimer;
   var removeTimer;
   var status = null;
+  var stopSpinnerMotion = () => {
+  };
+  function startSpinnerMotionFallback(spinner) {
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let lastTransform = null;
+    let nextSample = 0;
+    let unchanged = 0;
+    let fallback = false;
+    const timer = window.setInterval(() => {
+      if (reducedMotion.matches || document.hidden) {
+        spinner.style.removeProperty("transform");
+        lastTransform = null;
+        unchanged = 0;
+        fallback = false;
+        return;
+      }
+      const now = performance.now();
+      if (!fallback && now >= nextSample) {
+        const transform = getComputedStyle(spinner).transform;
+        unchanged = lastTransform === transform ? unchanged + 1 : 0;
+        lastTransform = transform;
+        nextSample = now + 200;
+        fallback = unchanged >= 2;
+      }
+      if (fallback) spinner.style.setProperty("transform", `rotate(${now % 800 / 800 * 360}deg)`, "important");
+    }, 50);
+    return () => {
+      window.clearInterval(timer);
+      spinner.style.removeProperty("transform");
+    };
+  }
   function initializeRefreshIndicator(anchor) {
     if (!anchor) return null;
     if (!document.getElementById("refresh-indicator-styles")) {
@@ -1355,7 +1386,7 @@ var TracePulseDashboard = (() => {
             .refresh-status{position:absolute;left:0;top:50%;transform:translateY(-50%);display:inline-flex;align-items:center;gap:.35em;white-space:nowrap;color:#5eead4;visibility:hidden}
             .refresh-status.active{visibility:visible}
             html[data-theme='light'] .refresh-status{color:#087d70}
-            .refresh-spinner{box-sizing:border-box;width:12px;height:12px;border:1.5px solid currentColor;border-right-color:transparent;border-radius:50%;animation:refresh-spin .8s linear infinite}
+            .refresh-spinner{box-sizing:border-box;flex:none;width:12px;height:12px;border:1.5px solid currentColor;border-right-color:transparent;border-radius:50%;animation:refresh-spin .8s linear infinite}
             .refresh-top{position:fixed;top:0;left:0;right:0;height:2.5px;z-index:1200;pointer-events:none;overflow:hidden;opacity:1;transition:opacity 200ms ease}
             .refresh-top::before{content:"";display:block;width:100%;height:100%;background:linear-gradient(90deg,#00D2FF,#10B981);transform:scaleX(.3);transform-origin:left;animation:refresh-slide 1.5s ease-in-out infinite alternate}
             .refresh-top.complete::before{animation:none;transform:scaleX(1);transition:transform 150ms ease}
@@ -1395,6 +1426,7 @@ var TracePulseDashboard = (() => {
         spinner.setAttribute("aria-hidden", "true");
         status.replaceChildren(spinner, document.createTextNode(document.documentElement.lang === "ja" ? "\u66F4\u65B0\u4E2D\u2026" : "Updating\u2026"));
         status.classList.add("active");
+        stopSpinnerMotion = startSpinnerMotionFallback(spinner);
       }
     }
     let stopped = false;
@@ -1402,6 +1434,9 @@ var TracePulseDashboard = (() => {
       if (stopped) return;
       stopped = true;
       if (--active !== 0) return;
+      stopSpinnerMotion();
+      stopSpinnerMotion = () => {
+      };
       status?.classList.remove("active");
       if (status) status.textContent = "";
       const completedBar = bar;

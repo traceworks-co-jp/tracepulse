@@ -370,6 +370,44 @@ for (const [width, theme, language] of [[1280, "light", "en"], [375, "dark", "ja
     });
 }
 
+test("device auto-refresh spinner keeps moving when CSS animation stalls", async ({ page, request }) => {
+    const ip = "192.0.2.244";
+    await request.post("/api/discovery/register", { data: [{ ip, name: "refresh-motion", community: "public" }] });
+    try {
+        await page.emulateMedia({ reducedMotion: "no-preference" });
+        await page.addInitScript(() => localStorage.setItem("tracepulse-onboarding-v1", "done"));
+        await page.route("**/api/settings", route => route.fulfill({ json: { polling: { interval_seconds: 5 } } }));
+        await page.route(`**/api/device/${ip}/history?*`, route => route.fulfill({ json: { start: "2026-01-01T00:00:00Z", end: "2026-01-02T00:00:00Z", if_series: [], metrics: [] } }));
+        let requests = 0;
+        let finish: (() => void) | undefined;
+        await page.route(`**/api/device/${ip}`, async route => {
+            if (++requests > 1) await new Promise<void>(resolve => { finish = resolve; });
+            await route.fulfill({ json: { ip, name: "refresh-motion", status: "online", interfaces: [], metrics: [], alerts: [], spikes: [] } });
+        });
+        await page.goto(`/device/${ip}`);
+        await expect(page.locator("#dev-title")).toHaveText("refresh-motion");
+        await expect.poll(() => typeof finish, { timeout: 8000 }).toBe("function");
+        const progress = page.locator("#device-refresh .refresh-status");
+        const spinner = progress.locator(".refresh-spinner");
+        await expect(spinner).toBeVisible();
+        const initialTransform = await spinner.evaluate(element => getComputedStyle(element).transform);
+        await expect.poll(() => spinner.evaluate(element => getComputedStyle(element).transform)).not.toBe(initialTransform);
+        await page.addStyleTag({ content: ".refresh-spinner { animation-play-state: paused !important; }" });
+        await expect.poll(() => spinner.evaluate(element => (element as HTMLElement).style.transform)).not.toBe("");
+        const fallbackTransform = await spinner.evaluate(element => (element as HTMLElement).style.transform);
+        await expect.poll(() => spinner.evaluate(element => (element as HTMLElement).style.transform)).not.toBe(fallbackTransform);
+        await page.emulateMedia({ reducedMotion: "reduce" });
+        await expect.poll(() => spinner.evaluate(element => (element as HTMLElement).style.transform)).toBe("");
+        await expect(spinner).toHaveCSS("animation-name", "none");
+        await page.emulateMedia({ reducedMotion: "no-preference" });
+        await expect.poll(() => spinner.evaluate(element => (element as HTMLElement).style.transform)).not.toBe("");
+        const spinnerElement = (await spinner.elementHandle())!;
+        finish!();
+        await expect(progress).toBeHidden();
+        expect(await spinnerElement.evaluate(element => (element as HTMLElement).style.transform)).toBe("");
+    } finally { await request.delete(`/api/device/${ip}`); }
+});
+
 test("dashboard refresh uses an inline indicator without moving the table", async ({ page }) => {
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.addInitScript(() => localStorage.setItem("tracepulse-onboarding-v1", "done"));
@@ -445,7 +483,7 @@ for (const [width, language, theme] of [[1280, "en", "light"], [375, "ja", "dark
 }
 
 for (const [width, language, theme] of [[1280, "en", "light"], [375, "ja", "dark"]] as const) {
-    test(`monitoring graph time ranges filter all charts at ${width} ${language}`, async ({ page, request }) => {
+    test(`monitoring graph time ranges filter all charts at ${width} ${language}`, async ({ page, request }, testInfo) => {
         const ip = "192.0.2.246";
         await request.post("/api/discovery/register", { data: [{ ip, name: "history-test", community: "public" }] });
         try {
@@ -466,7 +504,7 @@ for (const [width, language, theme] of [[1280, "en", "light"], [375, "ja", "dark
                 }
             }));
             const queries: URLSearchParams[] = [];
-            let fail = false, empty = false, delay = false;
+            let fail = false, empty = false, delay = false, single = false;
             let finishOld: (() => void) | undefined;
             await page.route(`**/api/device/${ip}/history?*`, async route => {
                 const params = new URL(route.request().url()).searchParams;
@@ -476,11 +514,14 @@ for (const [width, language, theme] of [[1280, "en", "light"], [375, "ja", "dark
                 if (fail) { await route.fulfill({ status: 500, json: { error: "History failed" } }); return; }
                 const end = range === "custom" ? params.get("end")! : "2026-01-10T12:00:00Z";
                 const start = range === "custom" ? params.get("start")! : new Date(new Date(end).getTime() - ({ "1h": 3600, "6h": 21600, "24h": 86400, "7d": 604800 }[range] || 86400) * 1000).toISOString();
+                const first = new Date(new Date(end).getTime() - 20 * 60_000).toISOString();
+                const last = new Date(new Date(end).getTime() - 10 * 60_000).toISOString();
+                const times = single ? [last] : [first, last];
                 await route.fulfill({
                     json: {
                         start, end, max_points_per_series: 600,
-                        if_series: empty ? [] : [{ if_index: 1, points: [{ t: start, bw: 7.72, in_err: 1, in_dis: 2 }, { t: end, bw: 77.29, in_err: 4, in_dis: 3 }] }],
-                        metrics: empty ? [] : [{ t: start, cpu: 0, memory: 20 }, { t: end, cpu: 50, memory: 60 }],
+                        if_series: empty ? [] : [{ if_index: 1, points: times.map((t, i) => ({ t, bw: i ? 77.29 : 7.72, in_err: 1, in_dis: 2 })) }],
+                        metrics: empty ? [] : times.map((t, i) => ({ t, cpu: i ? 50 : 0, memory: i ? 60 : 20 })),
                     }
                 });
             });
@@ -489,7 +530,30 @@ for (const [width, language, theme] of [[1280, "en", "light"], [375, "ja", "dark
             const controls = page.locator("#monitoring-history-controls");
             const range = page.locator("#monitoring-range");
             await expect(range).toHaveValue("24h");
-            for (const id of ["bw-chart", "err-chart", "cpu-chart", "memory-chart"]) await expect(page.locator(`#${id} path`)).toHaveCount(1);
+            for (const id of ["bw-chart", "err-chart", "cpu-chart", "memory-chart"]) {
+                const chart = page.locator(`#${id}`);
+                await expect(chart.locator("path")).toHaveCount(1);
+                const bounds = await chart.evaluate(svg => {
+                    const width = svg.viewBox.baseVal.width;
+                    const path = svg.querySelector("path")!.getAttribute("d")!;
+                    const positions = [...path.matchAll(/[ML]([\d.]+)/g)].map(match => Number(match[1]));
+                    return { width, positions };
+                });
+                expect(bounds.positions).toEqual([width < 420 ? 30 : 40, bounds.width - 8]);
+                await expect(chart).toContainText("11:40:00");
+                await expect(chart).toContainText("11:50:00");
+            }
+            single = true;
+            await page.locator("#monitoring-history-refresh").click();
+            for (const id of ["bw-chart", "err-chart", "cpu-chart", "memory-chart"]) {
+                const chart = page.locator(`#${id}`);
+                await expect(chart.locator("circle")).toHaveCount(1);
+                await expect(chart).toContainText("11:49:30");
+                await expect(chart).toContainText("11:50:30");
+            }
+            single = false;
+            await page.locator("#monitoring-history-refresh").click();
+            await expect(page.locator("#bw-chart path")).toHaveCount(1);
             for (const value of ["1h", "6h", "24h", "7d"]) {
                 await range.selectOption(value);
                 await expect.poll(() => queries.at(-1)?.get("range")).toBe(value);
@@ -516,7 +580,7 @@ for (const [width, language, theme] of [[1280, "en", "light"], [375, "ja", "dark
             await expect(page.locator("#bw-chart path")).toHaveCount(0);
             await page.locator("#iface-select-1").check();
             await expect(page.locator("#bw-chart path")).toHaveCount(1);
-            await controls.screenshot({ path: `test-results/monitoring-range-${width}-${theme}.png` });
+            await controls.screenshot({ path: testInfo.outputPath(`monitoring-range-${width}-${theme}.png`) });
             expect(await controls.evaluate(element => element.scrollWidth <= element.clientWidth)).toBeTruthy();
             fail = true;
             await page.locator("#monitoring-history-refresh").click();

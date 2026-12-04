@@ -982,12 +982,14 @@ export function sparkline(svgId: string, series: ChartSeries[], yLabel: string):
 
     const times = allPoints.map((point) => parseTracePulseTime(point.t).getTime());
     const values = allPoints.map((point) => point.v);
-    const historyBounds = monitoringHistory && ["bw-chart", "err-chart", "cpu-chart", "memory-chart"].includes(svgId) ? monitoringHistory : null;
-    const timeMin = historyBounds ? new Date(historyBounds.start).getTime() : Math.min(...times);
-    let timeMax = historyBounds ? new Date(historyBounds.end).getTime() : Math.max(...times);
+    let timeMin = Math.min(...times);
+    let timeMax = Math.max(...times);
     const valueMin = 0;
     const valueMax = yLabel === "%" ? 100 : Math.max(...values) * 1.15 || 1;
-    if (timeMin === timeMax) timeMax = timeMin + 1;
+    if (timeMin === timeMax) {
+        timeMin -= 30_000;
+        timeMax += 30_000;
+    }
 
     const tx = (time: string) => paddingLeft + (parseTracePulseTime(time).getTime() - timeMin) / (timeMax - timeMin) * chartWidth;
     const ty = (value: number) => paddingTop + chartHeight - (value - valueMin) / (valueMax - valueMin) * chartHeight;
@@ -1017,6 +1019,11 @@ export function sparkline(svgId: string, series: ChartSeries[], yLabel: string):
 
     series.forEach((item) => {
         if (item.points.length === 0) return;
+        if (item.points.length === 1) {
+            const point = item.points[0];
+            output += `<circle cx='${tx(point.t).toFixed(1)}' cy='${ty(point.v).toFixed(1)}' r='2.5' fill='${item.color}'/>`;
+            return;
+        }
         const path = item.points.map((point, index) => `${index === 0 ? "M" : "L"}${tx(point.t).toFixed(1)} ${ty(point.v).toFixed(1)}`).join(" ");
         output += `<path d='${path}' fill='none' stroke='${item.color}' stroke-width='1.5' stroke-linejoin='round'/>`;
     });
