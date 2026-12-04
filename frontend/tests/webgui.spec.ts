@@ -885,9 +885,8 @@ test("setup guide discovers and registers only selected devices then finishes", 
     await expect(guide.locator(".setup-device").first()).toContainText("<router>");
     await guide.locator(".setup-device input").nth(1).uncheck();
     await guide.getByRole("button", { name: "Register selected devices" }).click();
-    await expect(guide.locator("#setup-status")).toContainText("Monitoring starts automatically");
+    await expect(guide.locator("h2")).toHaveText("Alerts (optional)");
     expect(registered).toEqual([{ ip: "192.0.2.1", name: "<router>", community: "test-secret" }]);
-    await guide.getByRole("button", { name: "Next", exact: true }).click();
     await expect(guide).toContainText("Configure Slack, Teams, Syslog, Webhook, or SMTP delivery in Settings");
     await guide.getByRole("button", { name: "Finish", exact: true }).click();
     await expect(page.locator(".setup-launch")).toBeHidden();
@@ -904,11 +903,11 @@ test("setup guide validates ranges and recovers from discovery and registration 
         attempts++;
         return route.fulfill(attempts === 1 ? { status: 500, json: { error: "scan unavailable" } } : { json: { job_id: "retry" } });
     });
-    await page.route("**/api/discovery/scan/retry", (route) => route.fulfill({ json: { status: "done", devices: [{ ip: "192.0.2.1" }] } }));
+    await page.route("**/api/discovery/scan/retry", (route) => route.fulfill({ json: { status: "done", devices: [{ ip: "192.0.2.1" }, { ip: "192.0.2.2" }] } }));
     let registrations = 0;
     await page.route("**/api/discovery/register", (route) => {
         registrations++;
-        return route.fulfill(registrations === 1 ? { json: { registered: [], skipped: [], errors: ["device limit reached"] } } : { json: { registered: ["192.0.2.1"], skipped: [], errors: [] } });
+        return route.fulfill(registrations === 1 ? { json: { registered: ["192.0.2.1"], skipped: [], errors: ["device limit reached"] } } : { json: { registered: [], skipped: ["192.0.2.2"], errors: [] } });
     });
     await page.goto("/");
     const guide = page.locator("#setup-guide");
@@ -923,11 +922,14 @@ test("setup guide validates ranges and recovers from discovery and registration 
     await guide.getByRole("button", { name: "Discover", exact: true }).click();
     await expect(guide.getByRole("alert")).toContainText("scan unavailable");
     await guide.getByRole("button", { name: "Discover", exact: true }).click();
-    await expect(guide.locator(".setup-device")).toHaveCount(1);
+    await expect(guide.locator(".setup-device")).toHaveCount(2);
     await guide.getByRole("button", { name: "Register selected devices" }).click();
     await expect(guide.getByRole("alert")).toContainText("device limit reached");
+    await expect(guide.locator("h2")).toHaveText("Discover and register devices");
+    await expect(guide.locator(".setup-device")).toHaveCount(1);
+    await expect(guide.locator(".setup-device")).toContainText("192.0.2.2");
     await guide.getByRole("button", { name: "Register selected devices" }).click();
-    await expect(guide.locator("#setup-status")).toContainText("Monitoring starts automatically");
+    await expect(guide.locator("h2")).toHaveText("Alerts (optional)");
 });
 
 test("setup guide can be skipped during polling without stale results", async ({ page }) => {

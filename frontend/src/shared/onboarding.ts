@@ -9,12 +9,12 @@ const copy = {
     en: {
         guide: "Setup Guide", welcome: "Welcome to TracePulse", intro: "Start monitoring your network by discovering and registering SNMP devices.",
         discovery: "Discover and register devices", cidr: "IP range (IPv4 CIDR)", community: "SNMP v2c community", scan: "Discover", scanning: "Discovering devices...", next: "Next", back: "Back", skip: "Skip", finish: "Finish", register: "Register selected devices", empty: "No SNMP devices found. Check the range, community and connectivity, then try again.",
-        selected: "Select devices to monitor", registered: "Devices registered. Monitoring starts automatically.", alerts: "Alerts (optional)", alertInfo: "TracePulse records alerts locally and displays them on the dashboard. Configure Slack, Teams, Syslog, Webhook, or SMTP delivery in Settings.", settings: "Alert settings", rangeError: "Enter one valid IPv4 CIDR range at /24 or narrower.", failure: "The operation failed. Please retry.", timeout: "Discovery timed out. Check connectivity and retry.", progress: "Discovery progress", step: "Step", continue: "Continue without registration", privacy: "The community is used for this discovery and registered devices only.",
+        selected: "Select devices to monitor", alerts: "Alerts (optional)", alertInfo: "TracePulse records alerts locally and displays them on the dashboard. Configure Slack, Teams, Syslog, Webhook, or SMTP delivery in Settings.", settings: "Alert settings", rangeError: "Enter one valid IPv4 CIDR range at /24 or narrower.", failure: "The operation failed. Please retry.", timeout: "Discovery timed out. Check connectivity and retry.", progress: "Discovery progress", step: "Step", continue: "Continue without registration", privacy: "The community is used for this discovery and registered devices only.",
     },
     ja: {
         guide: "セットアップガイド", welcome: "TracePulseへようこそ", intro: "ネットワーク内のSNMP機器を探索・登録して、監視を始めましょう。",
         discovery: "機器の探索・登録", cidr: "IP範囲（IPv4 CIDR）", community: "SNMP v2cコミュニティ", scan: "探索する", scanning: "機器を探索中...", next: "次へ", back: "戻る", skip: "スキップ", finish: "完了", register: "選択した機器を登録", empty: "SNMP機器が見つかりませんでした。IP範囲・コミュニティ・接続を確認して再探索してください。",
-        selected: "監視する機器を選択", registered: "機器を登録しました。監視は自動的に開始されます。", alerts: "アラート設定（任意）", alertInfo: "TracePulseはアラートをローカルに記録し、ダッシュボードに表示します。Slack、Teams、Syslog、Webhook、SMTPへの通知送信は設定画面から設定できます。", settings: "アラート設定へ", rangeError: "/24以上のプレフィックスで、有効なIPv4 CIDRを1つ入力してください。", failure: "処理に失敗しました。再試行してください。", timeout: "探索がタイムアウトしました。接続を確認して再試行してください。", progress: "探索の進捗", step: "ステップ", continue: "登録せずに次へ", privacy: "コミュニティは今回の探索と登録する機器にのみ使用します。",
+        selected: "監視する機器を選択", alerts: "アラート設定（任意）", alertInfo: "TracePulseはアラートをローカルに記録し、ダッシュボードに表示します。Slack、Teams、Syslog、Webhook、SMTPへの通知送信は設定画面から設定できます。", settings: "アラート設定へ", rangeError: "/24以上のプレフィックスで、有効なIPv4 CIDRを1つ入力してください。", failure: "処理に失敗しました。再試行してください。", timeout: "探索がタイムアウトしました。接続を確認して再試行してください。", progress: "探索の進捗", step: "ステップ", continue: "登録せずに次へ", privacy: "コミュニティは今回の探索と登録する機器にのみ使用します。",
     },
 };
 
@@ -190,8 +190,12 @@ export function initializeOnboarding(auto = false): void {
             const accepted = new Set([...result.registered, ...result.skipped]);
             dialog.querySelectorAll<HTMLInputElement>("#setup-results input").forEach((input) => { if (accepted.has(devices[Number(input.value)].ip)) input.closest("label")?.remove(); });
             registered = result.registered.length > 0 || result.skipped.length > 0;
-            status(result.errors.length ? result.errors.join("\n") : registered ? text("registered") : text("failure"), result.errors.length > 0 || !registered);
             window.refreshDashboard?.();
+            if (registered && result.errors.length === 0) {
+                stop(); devices = []; step = 2; render();
+                return;
+            }
+            status(result.errors.length ? result.errors.join("\n") : text("failure"), true);
             dialog.querySelector<HTMLButtonElement>("[data-action=next]")!.textContent = text(registered ? "next" : "continue");
             dialog.querySelector<HTMLButtonElement>("[data-action=register]")!.hidden = dialog.querySelectorAll("#setup-results input").length === 0;
         } catch (error) { if (!signal.aborted) status(error instanceof Error ? error.message : text("failure"), true); }

@@ -104,7 +104,6 @@ var TracePulseSettings = (() => {
       register: "Register selected devices",
       empty: "No SNMP devices found. Check the range, community and connectivity, then try again.",
       selected: "Select devices to monitor",
-      registered: "Devices registered. Monitoring starts automatically.",
       alerts: "Alerts (optional)",
       alertInfo: "TracePulse records alerts locally and displays them on the dashboard. Configure Slack, Teams, Syslog, Webhook, or SMTP delivery in Settings.",
       settings: "Alert settings",
@@ -132,7 +131,6 @@ var TracePulseSettings = (() => {
       register: "\u9078\u629E\u3057\u305F\u6A5F\u5668\u3092\u767B\u9332",
       empty: "SNMP\u6A5F\u5668\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093\u3067\u3057\u305F\u3002IP\u7BC4\u56F2\u30FB\u30B3\u30DF\u30E5\u30CB\u30C6\u30A3\u30FB\u63A5\u7D9A\u3092\u78BA\u8A8D\u3057\u3066\u518D\u63A2\u7D22\u3057\u3066\u304F\u3060\u3055\u3044\u3002",
       selected: "\u76E3\u8996\u3059\u308B\u6A5F\u5668\u3092\u9078\u629E",
-      registered: "\u6A5F\u5668\u3092\u767B\u9332\u3057\u307E\u3057\u305F\u3002\u76E3\u8996\u306F\u81EA\u52D5\u7684\u306B\u958B\u59CB\u3055\u308C\u307E\u3059\u3002",
       alerts: "\u30A2\u30E9\u30FC\u30C8\u8A2D\u5B9A\uFF08\u4EFB\u610F\uFF09",
       alertInfo: "TracePulse\u306F\u30A2\u30E9\u30FC\u30C8\u3092\u30ED\u30FC\u30AB\u30EB\u306B\u8A18\u9332\u3057\u3001\u30C0\u30C3\u30B7\u30E5\u30DC\u30FC\u30C9\u306B\u8868\u793A\u3057\u307E\u3059\u3002Slack\u3001Teams\u3001Syslog\u3001Webhook\u3001SMTP\u3078\u306E\u901A\u77E5\u9001\u4FE1\u306F\u8A2D\u5B9A\u753B\u9762\u304B\u3089\u8A2D\u5B9A\u3067\u304D\u307E\u3059\u3002",
       settings: "\u30A2\u30E9\u30FC\u30C8\u8A2D\u5B9A\u3078",
@@ -345,8 +343,15 @@ var TracePulseSettings = (() => {
           if (accepted.has(devices[Number(input.value)].ip)) input.closest("label")?.remove();
         });
         registered = result.registered.length > 0 || result.skipped.length > 0;
-        status(result.errors.length ? result.errors.join("\n") : registered ? text("registered") : text("failure"), result.errors.length > 0 || !registered);
         window.refreshDashboard?.();
+        if (registered && result.errors.length === 0) {
+          stop();
+          devices = [];
+          step = 2;
+          render();
+          return;
+        }
+        status(result.errors.length ? result.errors.join("\n") : text("failure"), true);
         dialog.querySelector("[data-action=next]").textContent = text(registered ? "next" : "continue");
         dialog.querySelector("[data-action=register]").hidden = dialog.querySelectorAll("#setup-results input").length === 0;
       } catch (error) {
