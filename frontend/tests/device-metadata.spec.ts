@@ -312,21 +312,21 @@ test("dashboard column hover text remains readable in both themes without losing
             await header.hover();
             const sorted = await header.evaluate((element) =>
                 element.classList.contains("sort-asc") || element.classList.contains("sort-desc"));
-            await expect(header).toHaveCSS("color", sorted ? "rgb(56, 189, 248)"
+            await expect(header).toHaveCSS("color", sorted ? (theme === "light" ? "rgb(15, 118, 110)" : "rgb(56, 189, 248)")
                 : theme === "light" ? "rgb(15, 23, 42)" : "rgb(226, 232, 240)");
         }
         const nameHeader = page.locator("#th-display_name");
-        await nameHeader.click();
+        await nameHeader.locator("button").click();
         await expect(nameHeader).toHaveClass("sort-asc");
         await expect(nameHeader.locator(".sort-icon")).toHaveText("▴");
         await expect(nameHeader).toHaveAttribute("aria-sort", "ascending");
         await nameHeader.hover();
-        await expect(nameHeader).toHaveCSS("color", "rgb(56, 189, 248)");
-        await nameHeader.click();
+        await expect(nameHeader).toHaveCSS("color", theme === "light" ? "rgb(15, 118, 110)" : "rgb(56, 189, 248)");
+        await nameHeader.locator("button").click();
         await expect(nameHeader).toHaveClass("sort-desc");
         await expect(nameHeader.locator(".sort-icon")).toHaveText("▾");
         await expect(nameHeader).toHaveAttribute("aria-sort", "descending");
-        await expect(nameHeader).toHaveCSS("color", "rgb(56, 189, 248)");
+        await expect(nameHeader).toHaveCSS("color", theme === "light" ? "rgb(15, 118, 110)" : "rgb(56, 189, 248)");
     }
 });
 
@@ -341,12 +341,12 @@ test("all dashboard sort indicators preserve numeric IP order and pin error spik
     await page.evaluate(() => window.refreshDashboard?.());
     const ips = page.locator("#dash-tbody tr td:nth-child(2) a");
     await expect(ips).toHaveText(["192.0.2.100", "192.0.2.2", "192.0.2.10"]);
-    await page.locator("#th-ip").click();
+    await page.locator("#th-ip button").click();
     await expect(ips).toHaveText(["192.0.2.100", "192.0.2.10", "192.0.2.2"]);
     for (const column of ["ip", "display_name", "name", "tags", "status", "health_score", "last_seen"]) {
         const header = page.locator(`#th-${column}`);
         for (let click = 0; click < 2; click++) {
-            await header.click();
+            await header.locator("button").click();
             const ascending = await header.getAttribute("aria-sort") === "ascending";
             await expect(header.locator(".sort-icon")).toHaveText(ascending ? "▴" : "▾");
             await expect(ips.first()).toHaveText("192.0.2.100");
@@ -479,6 +479,7 @@ test("column filters combine with AND, search, refresh and visible-device select
     await expect(page.locator("#dash-tbody tr")).toHaveCount(3);
     const add = page.locator("#device-filter-add");
     const rows = page.locator(".device-filter-row");
+    await page.locator("#device-filters summary").click();
     await add.click();
     await rows.nth(0).locator("[data-filter-field]").selectOption("tags");
     await rows.nth(0).locator("[data-filter-operator]").selectOption("equals");
@@ -542,6 +543,142 @@ test("column filters combine with AND, search, refresh and visible-device select
     await page.locator("#device-search").fill("");
     await expect(page.locator("#dash-tbody tr")).toHaveCount(3);
     await expect(page.locator("[data-device-id='1']")).toBeChecked();
+});
+
+test("dashboard restores search, filters and keyboard sorting across navigation and clears empty results", async ({ page }) => {
+    const devices = [
+        { id: 1, ip: "192.0.2.10", name: "core-router", tags: ["core"], status: "online" },
+        { id: 2, ip: "192.0.2.20", name: "edge-switch", tags: ["edge"], status: "warning" },
+    ];
+    await page.route("**/api/devices", route => route.fulfill({ json: devices }));
+    await page.route("**/device/192.0.2.10", route => route.fulfill({ contentType: "text/html", body: "<a href='/'>Dashboard</a>" }));
+    await page.goto("/");
+    await page.evaluate(() => window.refreshDashboard?.());
+    await expect(page.locator("#dash-tbody tr")).toHaveCount(2);
+    await page.locator("#device-filters summary").click();
+    await page.locator("#device-filter-add").click();
+    await page.locator("[data-filter-field]").selectOption("tags");
+    await page.locator("[data-filter-value]").fill("core");
+    await expect(page.locator("#device-filters summary")).toContainText("(1)");
+    await page.locator("#device-search").fill("router");
+    const sort = page.locator("#th-name button");
+    await sort.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#th-name")).toHaveAttribute("aria-sort", "ascending");
+    await page.keyboard.press("Space");
+    await expect(page.locator("#th-name")).toHaveAttribute("aria-sort", "descending");
+    await page.locator(".dashboard-ip a").click();
+    await page.goBack();
+    await expect(page.locator("#device-search")).toHaveValue("router");
+    await expect(page.locator("#th-name")).toHaveAttribute("aria-sort", "descending");
+    await page.reload();
+    await expect(page.locator("#device-search")).toHaveValue("router");
+    await expect(page.locator("#device-filters summary")).toContainText("(1)");
+    await expect(page.locator("#th-name")).toHaveAttribute("aria-sort", "descending");
+    await page.evaluate(() => window.refreshDashboard?.());
+    await expect(page.locator("#dash-tbody")).toContainText("core-router");
+    await page.locator(".dashboard-ip a").click();
+    await page.getByRole("link", { name: "Dashboard" }).click();
+    await expect(page.locator("#device-search")).toHaveValue("router");
+    await expect(page.locator("#device-filters summary")).toContainText("(1)");
+    await expect(page.locator("#th-name")).toHaveAttribute("aria-sort", "descending");
+    await page.evaluate(() => window.refreshDashboard?.());
+    await page.locator("#device-search").fill("missing");
+    await expect(page.locator("#dash-tbody .empty")).toContainText("No devices match");
+    await page.locator("#dashboard-clear-filters").click();
+    await expect(page.locator("#device-search")).toHaveValue("");
+    await expect(page.locator("#device-filters summary")).toContainText("(0)");
+    await expect(page.locator("#dash-tbody tr")).toHaveCount(2);
+});
+
+test("dashboard empty inventory links to discovery", async ({ page }) => {
+    await page.route("**/api/devices", route => route.fulfill({ json: [] }));
+    await page.goto("/");
+    await page.evaluate(() => window.refreshDashboard?.());
+    await expect(page.locator("#dash-tbody .empty")).toContainText("No devices registered");
+    await expect(page.locator("#dash-tbody .empty a")).toHaveAttribute("href", "/discovery");
+    await expect(page.locator("#dashboard-clear-filters")).toHaveCount(0);
+});
+
+test("dashboard refresh failure keeps data and offers a retry", async ({ page }) => {
+    let fail = false;
+    await page.route("**/api/devices", route => fail
+        ? route.fulfill({ status: 503, json: { error: "fixture unavailable" } })
+        : route.fulfill({ json: [{ id: 1, ip: "192.0.2.10", name: "router", status: "online" }] }));
+    await page.goto("/");
+    await page.evaluate(() => window.refreshDashboard?.());
+    await expect(page.locator("#dash-tbody")).toContainText("router");
+    fail = true;
+    await page.evaluate(() => window.refreshDashboard?.());
+    await expect(page.locator("#device-load-error")).toContainText("fixture unavailable");
+    await expect(page.locator("#dash-tbody")).toContainText("router");
+    fail = false;
+    await page.locator("#device-load-retry").click();
+    await expect(page.locator("#device-load-retry")).toBeHidden();
+    await expect(page.locator("#device-load-error")).toBeEmpty();
+});
+
+test("dashboard and primary controls meet contrast targets in both themes", async ({ page }) => {
+    await page.route("**/api/devices", route => route.fulfill({ json: [
+        { id: 1, ip: "192.0.2.10", name: "router", status: "critical", error_spike: true },
+    ] }));
+    await page.goto("/");
+    await page.evaluate(() => window.refreshDashboard?.());
+    await expect(page.locator(".dashboard-ip a")).toBeVisible();
+    const measure = async (selector: string, border = false): Promise<number> => page.locator(selector).first().evaluate((element, useBorder) => {
+        const parse = (value: string): number[] => {
+            const parts = value.match(/[\d.]+/g)?.map(Number);
+            if (!parts || parts.length < 3) throw new Error(`Unsupported computed color: ${value}`);
+            return [parts[0], parts[1], parts[2], parts[3] ?? 1];
+        };
+        const layers: number[][] = [];
+        for (let node: Element | null = element; node; node = node.parentElement) {
+            const color = parse(getComputedStyle(node).backgroundColor);
+            layers.push(color);
+            if (color[3] === 1) break;
+        }
+        let background = [255, 255, 255];
+        for (const [r, g, b, alpha] of layers.reverse()) {
+            background = [r, g, b].map((value, i) => value * alpha + background[i] * (1 - alpha));
+        }
+        const foreground = parse(useBorder ? getComputedStyle(element).borderTopColor : getComputedStyle(element).color);
+        const luminance = (color: number[]): number => color.slice(0, 3).map(value => value / 255)
+            .map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
+            .reduce((sum, value, i) => sum + value * [0.2126, 0.7152, 0.0722][i], 0);
+        const values = [luminance(foreground), luminance(background)].sort((a, b) => b - a);
+        return (values[0] + 0.05) / (values[1] + 0.05);
+    }, border);
+    for (const theme of ["light", "dark"]) {
+        await page.locator("#theme-select").selectOption(theme);
+        await page.locator("#theme-select").focus();
+        await page.mouse.move(0, 0);
+        for (const [name, selector, border] of [
+            ["link", ".dashboard-ip a", false], ["spike badge", ".spike-badge", false],
+            ["secondary text", ".summary-cards .card-label", false], ["input border", "#device-search", true],
+        ] as const) {
+            const ratio = await measure(selector, border);
+            console.log(`${theme} ${name}: ${ratio.toFixed(2)}:1`);
+            expect(ratio, `${theme} ${name}`).toBeGreaterThanOrEqual(border ? 3 : 4.5);
+        }
+        await page.locator("#device-search").fill("missing");
+        const empty = await measure("#dash-tbody .empty");
+        console.log(`${theme} empty text: ${empty.toFixed(2)}:1`);
+        expect(empty, `${theme} empty text`).toBeGreaterThanOrEqual(4.5);
+        await page.locator("#device-search").fill("");
+    }
+    await page.goto("/settings");
+    const button = page.locator("#core-maintenance .btn-primary");
+    await expect(button).toBeEnabled();
+    for (const theme of ["light", "dark"]) {
+        await page.locator("#theme-select").selectOption(theme);
+        await page.mouse.move(0, 0);
+        const normal = await measure("#core-maintenance .btn-primary");
+        await button.hover();
+        const hover = await measure("#core-maintenance .btn-primary");
+        console.log(`${theme} primary: ${normal.toFixed(2)}:1; hover: ${hover.toFixed(2)}:1`);
+        expect(normal, `${theme} primary`).toBeGreaterThanOrEqual(4.5);
+        expect(hover, `${theme} primary hover`).toBeGreaterThanOrEqual(4.5);
+    }
 });
 
 test("encoded IPv6 device paths support metadata edits, detail pages and removal", async ({ request }) => {

@@ -2,7 +2,7 @@ import { esc as escapeHtml } from "../shared/escape";
 import { fmtTime, formatTracePulseClock } from "../shared/format";
 import { initializeOnboarding } from "../shared/onboarding";
 import { bulkActions, deviceLabel, metadataText } from "../shared/device-metadata";
-import { initializeDeviceFilters } from "../shared/device-filters";
+import { initializeDeviceFilters, validConditions, type Condition } from "../shared/device-filters";
 import { deviceStatusClass as statusClass } from "../shared/status";
 import { initializeRefreshIndicator, showRefreshIndicator } from "../shared/refresh-indicator";
 
@@ -23,12 +23,31 @@ interface DashboardDevice {
 }
 
 const columns = ["ip", "display_name", "name", "tags", "status", "health_score", "last_seen"] as const;
-let sortColumn: (typeof columns)[number] = "ip";
-let sortAscending = true;
+type SortColumn = (typeof columns)[number];
+const storageKey = "tracepulse-dashboard-view";
+let saved: { search?: unknown; sort?: unknown; ascending?: unknown; conditions?: unknown } = {};
+try {
+    const raw = sessionStorage.getItem(storageKey);
+    if (raw) {
+        const value: unknown = JSON.parse(raw);
+        if (value && typeof value === "object" && !Array.isArray(value)) saved = value;
+    }
+} catch (error) { console.warn("Dashboard view state could not be restored", error); }
+let sortColumn: SortColumn = columns.find(column => column === saved.sort) || "ip";
+let sortAscending = typeof saved.ascending === "boolean" ? saved.ascending : true;
 const deletingIps = new Set<string>();
 const selectedIds = new Set<number>();
-let searchQuery = "";
+let searchQuery = typeof saved.search === "string" ? saved.search : "";
+let filterConditions: Condition[] = validConditions(saved.conditions);
 let matchesFilters: (device: DashboardDevice) => boolean = () => true;
+let clearFilters = (): void => {};
+let refreshError = "";
+let refreshPending = false;
+
+function saveView(): void {
+    try { sessionStorage.setItem(storageKey, JSON.stringify({ search: searchQuery, sort: sortColumn, ascending: sortAscending, conditions: filterConditions })); }
+    catch (error) { console.warn("Dashboard view state could not be saved", error); }
+}
 
 function visibleDevices(): DashboardDevice[] {
     const query = searchQuery.trim().toLocaleLowerCase();
@@ -94,9 +113,9 @@ function renderAttention(devices: DashboardDevice[] = currentDevices()): void {
     const items = attention.map((device) => {
         const reasons: string[] = [];
         if (device.error_spike) reasons.push(t("error_spikes"));
-        if (device.status === "offline") reasons.push(t("offline"));
-        else if (device.status === "critical") reasons.push("Critical");
-        else if (device.status === "warning") reasons.push(t("warning"));
+        if (device.status === "offline") reasons.push(t("dashboard_offline"));
+        else if (device.status === "critical") reasons.push(t("dashboard_critical"));
+        else if (device.status === "warning") reasons.push(t("dashboard_warning"));
         return `<li class='attention-item'><a href='/device/${encodeURIComponent(device.ip)}'>${escapeHtml(deviceLabel(device))}</a><span class='attention-reason'>${escapeHtml(reasons.join(" / "))}</span></li>`;
     }).join("");
     element.innerHTML = `<h2>${t("attention_devices")}</h2><ul class='attention-list'>${items}</ul>`;
@@ -117,15 +136,22 @@ export function renderTable(): void {
 
     if (sorted.length === 0) {
         tbody.innerHTML = currentDevices().length > 0
-            ? `<tr><td colspan=9 class=empty>${t("no_matching_devices")}</td></tr>`
-            : `<tr><td colspan=9 class=empty>${t("no_devices")} <a href=/discovery>${t("nav_discovery")}</a></td></tr>`;
+            ? `<tr><td colspan=9 class=empty>${escapeHtml(t("no_matching_devices"))} <button type="button" class="btn btn-secondary" id="dashboard-clear-filters">${escapeHtml(t("dashboard_clear_filters"))}</button></td></tr>`
+            : `<tr><td colspan=9 class=empty>${escapeHtml(t("no_devices"))} <a href=/discovery>${escapeHtml(t("dashboard_explore"))}</a></td></tr>`;
+        document.getElementById("dashboard-clear-filters")?.addEventListener("click", () => {
+            searchQuery = "";
+            const search = document.getElementById("device-search") as HTMLInputElement | null;
+            if (search) search.value = "";
+            clearFilters();
+            search?.focus();
+        });
         return;
     }
 
     tbody.innerHTML = sorted.map((device) => {
         const statusBadgeClass = statusClass(device.status);
         const rowClass = device.error_spike ? " class=spike-row" : "";
-        const spikeBadge = device.error_spike ? "<span class=spike-badge>&#9888; Error Spike</span>" : "";
+        const spikeBadge = device.error_spike ? `<span class=spike-badge>&#9888; ${escapeHtml(t("dashboard_error_spike"))}</span>` : "";
         const deleting = deletingIps.has(device.ip);
         const actionButton = `<button type="button" class="device-action-button" data-action-device="${escapeHtml(device.ip)}" aria-haspopup="dialog" ${deleting || typeof device.id !== "number" ? "disabled" : ""}>${escapeHtml(metadataText("actions"))}</button>`;
         const lastSeen = fmtTime(device.last_seen || device.last_seen_at);
@@ -133,7 +159,9 @@ export function renderTable(): void {
         const health = typeof device.health_score === "number" && Number.isFinite(device.health_score) ? `<span class="${healthBadgeClass}">${device.health_score}/100</span><span class="health-meter ${healthBadgeClass}" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.min(100, Math.max(0, device.health_score))}" aria-label="${escapeHtml(t("health_score"))}"><span class="health-meter-fill" style="width:${Math.min(100, Math.max(0, device.health_score))}%"></span></span>` : "-";
         const checkbox = typeof device.id === "number" ? `<input type="checkbox" data-device-id="${device.id}" aria-label="${escapeHtml(`${metadataText("select")} ${device.ip}`)}" ${selectedIds.has(device.id) ? "checked" : ""}>` : "";
         const tags = (device.tags || []).map((tag) => `<span class="device-tag">${escapeHtml(tag)}</span>`).join("");
-        return `<tr${rowClass}><td>${checkbox}</td><td><a href="/device/${escapeHtml(encodeURIComponent(device.ip))}" style='color:#38bdf8;text-decoration:none'>${escapeHtml(device.ip)}</a></td><td>${escapeHtml(deviceLabel(device))}${spikeBadge}</td><td>${escapeHtml(device.name || "-")}</td><td>${tags ? `<div class="device-tags">${tags}</div>` : "-"}</td><td><span class="${escapeHtml(statusBadgeClass)}">${escapeHtml(device.status)}</span></td><td>${health}</td><td>${lastSeen}</td><td><div class='row-actions'>${actionButton}</div></td></tr>`;
+        const status = ["online", "offline", "warning", "critical", "unknown"].includes(device.status || "")
+            ? t(`dashboard_${device.status}`) : device.status || t("dashboard_unknown");
+        return `<tr${rowClass}><td>${checkbox}</td><td class="dashboard-ip"><a href="/device/${escapeHtml(encodeURIComponent(device.ip))}">${escapeHtml(device.ip)}</a></td><td>${escapeHtml(deviceLabel(device))}${spikeBadge}</td><td>${escapeHtml(device.name || "-")}</td><td>${tags ? `<div class="device-tags">${tags}</div>` : "-"}</td><td><span class="${escapeHtml(statusBadgeClass)}">${escapeHtml(status)}</span></td><td>${health}</td><td>${lastSeen}</td><td><div class='row-actions'>${actionButton}</div></td></tr>`;
     }).join("");
     tbody.querySelectorAll<HTMLButtonElement>("[data-action-device]").forEach((button) => {
         button.onclick = () => {
@@ -171,6 +199,7 @@ export function sortBy(column: string): void {
     if (!columns.includes(column as (typeof columns)[number])) return;
     sortAscending = sortColumn === column ? !sortAscending : true;
     sortColumn = column as (typeof columns)[number];
+    saveView();
     updateSortIndicators();
     renderTable();
 }
@@ -192,10 +221,10 @@ export function renderSummary(devices: DashboardDevice[] = currentDevices()): vo
     if (!element) return;
     const spikeClass = spikes > 0 ? "card card-spike" : "card";
     element.innerHTML =
-        `<div class='card card-online'><div class='card-num'>${online}</div><div class='card-label'>${t("online")}</div></div>` +
-        `<div class='card card-warning'><div class='card-num'>${warning}</div><div class='card-label'>${t("warning")}</div></div>` +
-        `<div class='card card-offline'><div class='card-num'>${critical}</div><div class='card-label'>Critical</div></div>` +
-        `<div class='card card-offline'><div class='card-num'>${offline}</div><div class='card-label'>${t("offline")}</div></div>` +
+        `<div class='card card-online'><div class='card-num'>${online}</div><div class='card-label'>${t("dashboard_online")}</div></div>` +
+        `<div class='card card-warning'><div class='card-num'>${warning}</div><div class='card-label'>${t("dashboard_warning")}</div></div>` +
+        `<div class='card card-offline'><div class='card-num'>${critical}</div><div class='card-label'>${t("dashboard_critical")}</div></div>` +
+        `<div class='card card-offline'><div class='card-num'>${offline}</div><div class='card-label'>${t("dashboard_offline")}</div></div>` +
         `<div class='card'><div class='card-num'>${devices.length}</div><div class='card-label'>${t("total")}</div></div>` +
         `<div class='${spikeClass}'><div class='card-num'>${spikes}</div><div class='card-label'>${t("error_spikes")}</div></div>`;
 }
@@ -233,7 +262,8 @@ function initializeManagement(): void {
     const search = document.createElement("input");
     search.id = "device-search";
     search.type = "search";
-    search.oninput = () => { searchQuery = search.value; renderTable(); };
+    search.value = searchQuery;
+    search.oninput = () => { searchQuery = search.value; saveView(); renderTable(); };
     const count = document.createElement("span");
     count.id = "device-selection-count";
     count.setAttribute("aria-live", "polite");
@@ -248,8 +278,18 @@ function initializeManagement(): void {
     error.id = "device-load-error";
     error.setAttribute("role", "alert");
     toolbar.append(error);
+    const retry = document.createElement("button");
+    retry.id = "device-load-retry";
+    retry.type = "button";
+    retry.hidden = true;
+    retry.onclick = refresh;
+    toolbar.append(retry);
     table.parentElement!.before(toolbar);
-    matchesFilters = initializeDeviceFilters(toolbar, renderTable);
+    const filters = initializeDeviceFilters(toolbar, (conditions) => {
+        filterConditions = conditions; saveView(); renderTable();
+    }, filterConditions);
+    matchesFilters = filters.matches;
+    clearFilters = filters.clear;
     const header = document.createElement("th");
     const all = document.createElement("input");
     all.type = "checkbox";
@@ -266,6 +306,10 @@ function initializeManagement(): void {
 }
 
 export function refresh(): void {
+    if (refreshPending) return;
+    refreshPending = true;
+    const retry = document.getElementById("device-load-retry") as HTMLButtonElement | null;
+    if (retry) retry.disabled = true;
     const stopProgress = showRefreshIndicator();
     fetch("/api/devices")
         .then(async (response) => {
@@ -277,6 +321,8 @@ export function refresh(): void {
             window.DEVICES = devices;
             const error = document.getElementById("device-load-error");
             if (error) error.textContent = "";
+            refreshError = "";
+            if (retry) retry.hidden = true;
             renderTable();
             renderSummary(devices);
             renderAttention(devices);
@@ -284,10 +330,12 @@ export function refresh(): void {
         })
         .catch((error: unknown) => {
             const message = document.getElementById("device-load-error");
-            if (message) message.textContent = String(error);
+            refreshError = String(error);
+            if (message) message.textContent = `${t("dashboard_refresh_failed")} ${refreshError}`;
+            if (retry) { retry.textContent = t("dashboard_retry"); retry.hidden = false; }
             console.warn("refresh failed", error);
         })
-        .finally(stopProgress);
+        .finally(() => { refreshPending = false; if (retry) retry.disabled = false; stopProgress(); });
 }
 
 window.renderTable = renderTable;
@@ -304,4 +352,10 @@ updateSortIndicators();
 updateLastRefreshed();
 window.setInterval(refresh, 30_000);
 document.addEventListener("DOMContentLoaded", () => initializeOnboarding(true));
-window.addEventListener("tracepulse-language-change", () => { renderTable(); renderAttention(); });
+window.addEventListener("tracepulse-language-change", () => {
+    renderTable(); renderSummary(); renderAttention();
+    const error = document.getElementById("device-load-error");
+    const retry = document.getElementById("device-load-retry");
+    if (error && refreshError) error.textContent = `${t("dashboard_refresh_failed")} ${refreshError}`;
+    if (retry) retry.textContent = t("dashboard_retry");
+});

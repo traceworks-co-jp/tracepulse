@@ -134,6 +134,62 @@ test("Community settings expose saved notification channels and global/device ma
     await expect(controls.getByLabel("理由")).toHaveAttribute("placeholder", "例：スイッチのファームウェア更新");
 });
 
+test("maintenance failures show unknown and preserve drafts through retry and language changes", async ({ page }) => {
+    let failGet = true;
+    let failPost = false;
+    const status = { server_time: 1000, global: null, devices: {} };
+    await page.route("**/api/devices", route => route.fulfill({ json: [] }));
+    await page.route("**/api/maintenance", route => {
+        const failing = route.request().method() === "GET" ? failGet : failPost;
+        return failing ? route.fulfill({ status: 503, json: { error: "fixture unavailable" } }) : route.fulfill({ json: status });
+    });
+    await page.goto("/settings");
+    const controls = page.locator("#core-maintenance");
+    await expect(controls.locator(".maintenance-status-badge")).toHaveText("Status unavailable");
+    await expect(controls.getByRole("alert")).toContainText("fixture unavailable");
+    await expect(controls.getByRole("button", { name: "Mute", exact: true })).toBeDisabled();
+    failGet = false;
+    await controls.getByRole("button", { name: "Retry status" }).click();
+    await expect(controls.locator(".maintenance-status-badge")).toHaveText("Not muted");
+    await controls.getByLabel("Duration").selectOption("86400");
+    await controls.getByLabel("Reason").fill("draft reason");
+    await page.evaluate(() => window.setLanguage?.("ja"));
+    await expect(controls.getByLabel("期間")).toHaveValue("86400");
+    await expect(controls.getByLabel("理由")).toHaveValue("draft reason");
+    failPost = true;
+    await controls.getByRole("button", { name: "静観する" }).click();
+    await expect(controls.locator(".maintenance-status-badge")).toHaveText("状態取得エラー（不明）");
+    await expect(controls.getByLabel("理由")).toHaveValue("draft reason");
+    await controls.getByRole("button", { name: "状態を再取得" }).click();
+    await expect(controls.getByLabel("期間")).toHaveValue("86400");
+    await expect(controls.getByLabel("理由")).toHaveValue("draft reason");
+});
+
+test("notification test labels explain saving all settings and inputs have labels", async ({ page }) => {
+    const requests: string[] = [];
+    await page.route("**/api/notifications", route => {
+        if (route.request().method() === "POST") { requests.push("save"); return route.fulfill({ json: { ok: true } }); }
+        return route.fulfill({ json: { slack: {}, teams: {}, webhook: {}, syslog: {}, smtp: {}, flap_guard: {}, retry: {} } });
+    });
+    await page.route("**/api/notifications/test", route => { requests.push("test"); return route.fulfill({ json: { ok: true } }); });
+    await page.goto("/settings");
+    const cards = page.locator(".destination-card");
+    await expect(cards).toHaveCount(5);
+    for (const card of await cards.all()) {
+        await expect(card.locator(".destination-test-hint")).toContainText("all current notification settings");
+        for (const field of await card.locator("input, select").all()) {
+            expect(await field.evaluate((node: HTMLInputElement | HTMLSelectElement) => node.labels?.length)).toBeGreaterThan(0);
+        }
+    }
+    for (const id of ["flap_window", "retry_attempts"]) {
+        expect(await page.locator(`#${id}`).evaluate((node: HTMLInputElement) => node.labels?.length)).toBeGreaterThan(0);
+    }
+    await cards.first().getByRole("button", { name: "Save settings and send test" }).click();
+    await expect.poll(() => requests).toEqual(["save", "test"]);
+    await page.evaluate(() => window.setLanguage?.("ja"));
+    await expect(cards.first().locator(".destination-test-hint")).toContainText("すべて保存");
+});
+
 test("Community alert settings and maintenance APIs persist and reject cross-origin mutations", async ({ request, baseURL }) => {
     const origin = baseURL!;
     const forbidden = await request.post("/api/maintenance", {

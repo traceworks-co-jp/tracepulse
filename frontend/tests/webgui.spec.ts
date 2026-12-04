@@ -1287,7 +1287,7 @@ test("dashboard health score remains separate from metric alarm status", async (
     await page.goto("/");
     await page.evaluate(() => window.refreshDashboard?.());
     const row = page.locator("#dash-tbody tr").filter({ hasText: "cpu-alarm" });
-    await expect(row).toContainText("critical");
+    await expect(row.locator(".status-critical")).toHaveText("Critical");
     await expect(row).toContainText("67/100");
     await expect(row.getByRole("meter")).toHaveAttribute("aria-valuenow", "67");
     await expect(page.locator("#dash-tbody tr").filter({ hasText: "unknown-metrics" }).getByRole("meter")).toHaveCount(0);

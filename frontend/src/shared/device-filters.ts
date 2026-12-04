@@ -11,7 +11,7 @@ interface FilterDevice {
 
 const copy = {
     en: {
-        title: "Column filters (AND)", add: "Add condition", clear: "Clear conditions",
+        title: "Advanced filters (AND)", add: "Add condition", clear: "Clear conditions",
         field: "Column", operator: "Condition", value: "Value", remove: "Remove condition",
         ip: "IP address", display_name: "Display name", name: "Hostname (sysName)", tags: "Tags",
         status: "Status", health_score: "Health score",
@@ -21,7 +21,7 @@ const copy = {
         invalid: "Health score must be a number from 0 to 100.",
     },
     ja: {
-        title: "カラム別フィルター（AND）", add: "条件を追加", clear: "条件をクリア",
+        title: "詳細フィルター（AND）", add: "条件を追加", clear: "条件を解除",
         field: "対象カラム", operator: "条件", value: "値", remove: "条件を削除",
         ip: "IPアドレス", display_name: "表示名", name: "ホスト名（sysName）", tags: "タグ",
         status: "状態", health_score: "ヘルススコア",
@@ -33,7 +33,7 @@ const copy = {
 };
 type Field = keyof FilterDevice;
 type Operator = "contains" | "equals" | "not_equals" | "starts_with" | "gte" | "lte" | "gt" | "lt";
-interface Condition { field: Field; operator: Operator; value: string; }
+export interface Condition { field: Field; operator: Operator; value: string; }
 const fields: Field[] = ["ip", "display_name", "name", "tags", "status", "health_score"];
 const statuses = ["online", "warning", "critical", "offline", "unknown"];
 const text = (key: keyof typeof copy.en): string => copy[document.documentElement.lang === "ja" ? "ja" : "en"][key];
@@ -41,21 +41,30 @@ const operators = (field: Field): Operator[] => field === "health_score"
     ? ["gte", "lte", "equals", "not_equals", "gt", "lt"]
     : field === "status" ? ["equals", "not_equals"] : ["contains", "equals", "not_equals", "starts_with"];
 
-export function initializeDeviceFilters(before: HTMLElement, changed: () => void): (device: FilterDevice) => boolean {
-    const conditions: Condition[] = [];
+export function validConditions(value: unknown): Condition[] {
+    if (!Array.isArray(value)) return [];
+    return value.filter((item): item is Condition => item !== null && typeof item === "object"
+        && fields.includes(item.field) && operators(item.field).includes(item.operator) && typeof item.value === "string");
+}
+
+export function initializeDeviceFilters(before: HTMLElement, changed: (conditions: Condition[]) => void, initial: Condition[]): {
+    matches: (device: FilterDevice) => boolean; clear: () => void;
+} {
+    const conditions: Condition[] = initial.map(condition => ({ ...condition }));
     const section = document.createElement("section");
     section.id = "device-filters";
     section.setAttribute("aria-labelledby", "device-filters-title");
     const style = document.createElement("style");
     style.textContent = `
-        #device-filters{margin:12px 0}
-        .device-filter-row{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin:8px 0}
-        .device-filter-row label{display:grid;gap:4px;flex:1 1 150px;min-width:0}
-        .device-filter-row input,.device-filter-row select,#device-filters button{box-sizing:border-box;max-width:100%;padding:8px;border:1px solid #64748b;border-radius:4px;background:var(--tp-bg,#0f172a);color:inherit}
+        #device-filters{margin:var(--tp-space-3) 0}
+        #device-filters summary{cursor:pointer;color:var(--tp-text);font-weight:600}
+        #device-filters summary:focus-visible,#device-filters button:focus-visible{outline:2px solid var(--tp-accent);outline-offset:2px}
+        .device-filter-row{display:flex;flex-wrap:wrap;gap:var(--tp-space-2);align-items:end;margin:var(--tp-space-3) 0}
+        .device-filter-row label{display:grid;gap:var(--tp-space-1);flex:1 1 150px;min-width:0}
+        .device-filter-row input,.device-filter-row select,#device-filters button{box-sizing:border-box;max-width:100%;padding:var(--tp-space-2);border:1px solid var(--tp-control-border);border-radius:4px;background:var(--tp-surface);color:inherit}
         .device-filter-row input,.device-filter-row select{width:100%;min-width:0}
-        #device-filters button{cursor:pointer}#device-filters p{font-size:.85rem}
-        #device-filters [role=alert]{color:#f87171}
-        :root[data-theme=light] #device-filters input,:root[data-theme=light] #device-filters select,:root[data-theme=light] #device-filters button{background:#f1f5f9;color:#1e293b}
+        #device-filters button{cursor:pointer}#device-filters p{font-size:var(--tp-text-sm);margin:var(--tp-space-2) 0}
+        #device-filters [role=alert]{color:var(--tp-danger-text)}
     `;
     document.head.append(style);
     before.before(section);
@@ -63,10 +72,13 @@ export function initializeDeviceFilters(before: HTMLElement, changed: () => void
         (!Number.isFinite(Number(condition.value)) || Number(condition.value) < 0 || Number(condition.value) > 100);
     const update = (): void => {
         section.querySelector<HTMLElement>("[role=alert]")!.textContent = conditions.some(invalid) ? text("invalid") : "";
-        changed();
+        const summary = section.querySelector<HTMLElement>("summary");
+        if (summary) summary.textContent = `${text("title")} (${conditions.filter(condition => condition.value.trim()).length})`;
+        changed(conditions.map(condition => ({ ...condition })));
     };
     const render = (): void => {
-        section.innerHTML = `<h3 id="device-filters-title">${esc(text("title"))}</h3><p>${esc(text("hint"))}</p><div id="device-filter-rows"></div><button type="button" id="device-filter-add">${esc(text("add"))}</button> <button type="button" id="device-filter-clear">${esc(text("clear"))}</button><p role="alert"></p>`;
+        const open = section.querySelector<HTMLDetailsElement>("details")?.open ?? false;
+        section.innerHTML = `<details ${open ? "open" : ""}><summary id="device-filters-title">${esc(text("title"))} (${conditions.filter(condition => condition.value.trim()).length})</summary><p>${esc(text("hint"))}</p><div id="device-filter-rows"></div><button type="button" id="device-filter-add">${esc(text("add"))}</button> <button type="button" id="device-filter-clear">${esc(text("clear"))}</button><p role="alert"></p></details>`;
         const rows = section.querySelector<HTMLElement>("#device-filter-rows")!;
         conditions.forEach((condition, index) => {
             const row = document.createElement("div");
@@ -113,7 +125,7 @@ export function initializeDeviceFilters(before: HTMLElement, changed: () => void
     };
     render();
     window.addEventListener("tracepulse-language-change", render);
-    return (device) => conditions.every((condition) => {
+    const matches = (device: FilterDevice): boolean => conditions.every((condition) => {
         const value = condition.value.trim().toLocaleLowerCase();
         if (!value) return true;
         if (invalid(condition)) return false;
@@ -136,4 +148,5 @@ export function initializeDeviceFilters(before: HTMLElement, changed: () => void
         return values.some((item) => condition.operator === "contains" ? item.includes(value)
             : condition.operator === "starts_with" ? item.startsWith(value) : item === value);
     });
+    return { matches, clear: () => { conditions.length = 0; render(); update(); } };
 }

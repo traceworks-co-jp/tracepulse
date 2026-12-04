@@ -689,7 +689,7 @@ var TracePulseDashboard = (() => {
   function field(id, label, value, type = "text", limits = "") {
     return `<label for="${id}">${esc(label)}<input id="${id}" type="${type}" value="${esc(value)}" ${limits}></label>`;
   }
-  function editDeviceMetadata(device, saved) {
+  function editDeviceMetadata(device, saved2) {
     if (!device.ip) return;
     const element = dialog("device-metadata-dialog", metadataText("edit"));
     let tags = [...device.tags || []];
@@ -707,7 +707,7 @@ var TracePulseDashboard = (() => {
         <button type="button" data-cancel>${esc(metadataText("cancel"))}</button>
         <button type="submit">${esc(metadataText("save"))}</button></div></form>`);
     const input = element.querySelector("#device-tag-input");
-    element.querySelector("#device-snmp-edit").onclick = () => editSnmpCredentials([device], saved);
+    element.querySelector("#device-snmp-edit").onclick = () => editSnmpCredentials([device], saved2);
     const error = element.querySelector("[role=alert]");
     const renderTags = () => {
       const chips = element.querySelector("#device-tag-chips");
@@ -755,7 +755,7 @@ var TracePulseDashboard = (() => {
           tags
         });
         element.close();
-        saved({ ...device, display_name: displayName, tags });
+        saved2({ ...device, display_name: displayName, tags });
       } catch (failure) {
         error.textContent = String(failure);
       } finally {
@@ -765,7 +765,7 @@ var TracePulseDashboard = (() => {
     renderTags();
     element.showModal();
   }
-  function editSnmpCredentials(devices, saved) {
+  function editSnmpCredentials(devices, saved2) {
     const element = dialog("device-snmp-dialog", credentialTitle());
     element.insertAdjacentHTML("beforeend", `<form><p>${esc(metadataText("targets"))}: ${devices.length}</p>
         <ul>${devices.map((device) => `<li>${esc(device.ip || "")} ${esc(deviceLabel(device))}</li>`).join("")}</ul>
@@ -820,7 +820,7 @@ var TracePulseDashboard = (() => {
         await post("/api/devices/snmp-credentials", { device_ids: devices.map((device) => device.id), credentials, preserve_secrets: !defaults && individual });
         clearCredentials(element);
         element.close();
-        saved();
+        saved2();
       } catch (reason) {
         failure.textContent = String(reason);
       } finally {
@@ -876,7 +876,7 @@ var TracePulseDashboard = (() => {
       })();
     }
   }
-  function bulkActions(devices, saved, individual = false) {
+  function bulkActions(devices, saved2, individual = false) {
     const ids = devices.map((device) => device.id).filter((id) => typeof id === "number");
     const chooser = dialog("bulk-actions-dialog", metadataText(individual ? "actions" : "bulk"));
     const list = () => `<p>${esc(metadataText("targets"))}: ${devices.length}</p><ul>${devices.map((device) => `<li>${esc(device.ip || "")} \u2014 ${esc(deviceLabel(device))}</li>`).join("")}</ul>`;
@@ -889,12 +889,12 @@ var TracePulseDashboard = (() => {
     chooser.querySelector("[data-cancel]").onclick = () => chooser.close();
     chooser.querySelector("[data-action=snmp]").onclick = () => {
       chooser.close();
-      editSnmpCredentials(devices, saved);
+      editSnmpCredentials(devices, saved2);
     };
     chooser.querySelector("[data-action=names]").onclick = () => {
       chooser.close();
-      if (individual) editDeviceMetadata(devices[0], saved);
-      else bulkRename(ids, saved, devices);
+      if (individual) editDeviceMetadata(devices[0], saved2);
+      else bulkRename(ids, saved2, devices);
     };
     const actionDialog = (action) => {
       chooser.close();
@@ -982,7 +982,7 @@ var TracePulseDashboard = (() => {
         try {
           await post("/api/devices/bulk-action", { action, device_ids: ids, ...tags ? { tags: additions } : {} });
           element.close();
-          saved();
+          saved2();
         } catch (failure) {
           error.textContent = String(failure);
         } finally {
@@ -1001,7 +1001,7 @@ var TracePulseDashboard = (() => {
     chooser.querySelector("[data-action=unregister]").onclick = () => actionDialog("unregister");
     chooser.showModal();
   }
-  function bulkRename(ids, saved, devices = []) {
+  function bulkRename(ids, saved2, devices = []) {
     const element = dialog("bulk-rename-dialog", metadataText("rename"));
     element.insertAdjacentHTML("beforeend", `<form>
         ${field("rename-prefix", metadataText("prefix"), "", "text", "maxlength=512")}
@@ -1126,7 +1126,7 @@ var TracePulseDashboard = (() => {
       try {
         await post("/api/devices/bulk-rename", approved);
         element.close();
-        saved();
+        saved2();
       } catch (failure) {
         error.textContent = String(failure);
         invalidate();
@@ -1147,7 +1147,7 @@ var TracePulseDashboard = (() => {
   // frontend/src/shared/device-filters.ts
   var copy3 = {
     en: {
-      title: "Column filters (AND)",
+      title: "Advanced filters (AND)",
       add: "Add condition",
       clear: "Clear conditions",
       field: "Column",
@@ -1172,9 +1172,9 @@ var TracePulseDashboard = (() => {
       invalid: "Health score must be a number from 0 to 100."
     },
     ja: {
-      title: "\u30AB\u30E9\u30E0\u5225\u30D5\u30A3\u30EB\u30BF\u30FC\uFF08AND\uFF09",
+      title: "\u8A73\u7D30\u30D5\u30A3\u30EB\u30BF\u30FC\uFF08AND\uFF09",
       add: "\u6761\u4EF6\u3092\u8FFD\u52A0",
-      clear: "\u6761\u4EF6\u3092\u30AF\u30EA\u30A2",
+      clear: "\u6761\u4EF6\u3092\u89E3\u9664",
       field: "\u5BFE\u8C61\u30AB\u30E9\u30E0",
       operator: "\u6761\u4EF6",
       value: "\u5024",
@@ -1201,31 +1201,39 @@ var TracePulseDashboard = (() => {
   var statuses = ["online", "warning", "critical", "offline", "unknown"];
   var text2 = (key) => copy3[document.documentElement.lang === "ja" ? "ja" : "en"][key];
   var operators = (field2) => field2 === "health_score" ? ["gte", "lte", "equals", "not_equals", "gt", "lt"] : field2 === "status" ? ["equals", "not_equals"] : ["contains", "equals", "not_equals", "starts_with"];
-  function initializeDeviceFilters(before, changed) {
-    const conditions = [];
+  function validConditions(value) {
+    if (!Array.isArray(value)) return [];
+    return value.filter((item) => item !== null && typeof item === "object" && fields.includes(item.field) && operators(item.field).includes(item.operator) && typeof item.value === "string");
+  }
+  function initializeDeviceFilters(before, changed, initial) {
+    const conditions = initial.map((condition) => ({ ...condition }));
     const section = document.createElement("section");
     section.id = "device-filters";
     section.setAttribute("aria-labelledby", "device-filters-title");
     const style = document.createElement("style");
     style.textContent = `
-        #device-filters{margin:12px 0}
-        .device-filter-row{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin:8px 0}
-        .device-filter-row label{display:grid;gap:4px;flex:1 1 150px;min-width:0}
-        .device-filter-row input,.device-filter-row select,#device-filters button{box-sizing:border-box;max-width:100%;padding:8px;border:1px solid #64748b;border-radius:4px;background:var(--tp-bg,#0f172a);color:inherit}
+        #device-filters{margin:var(--tp-space-3) 0}
+        #device-filters summary{cursor:pointer;color:var(--tp-text);font-weight:600}
+        #device-filters summary:focus-visible,#device-filters button:focus-visible{outline:2px solid var(--tp-accent);outline-offset:2px}
+        .device-filter-row{display:flex;flex-wrap:wrap;gap:var(--tp-space-2);align-items:end;margin:var(--tp-space-3) 0}
+        .device-filter-row label{display:grid;gap:var(--tp-space-1);flex:1 1 150px;min-width:0}
+        .device-filter-row input,.device-filter-row select,#device-filters button{box-sizing:border-box;max-width:100%;padding:var(--tp-space-2);border:1px solid var(--tp-control-border);border-radius:4px;background:var(--tp-surface);color:inherit}
         .device-filter-row input,.device-filter-row select{width:100%;min-width:0}
-        #device-filters button{cursor:pointer}#device-filters p{font-size:.85rem}
-        #device-filters [role=alert]{color:#f87171}
-        :root[data-theme=light] #device-filters input,:root[data-theme=light] #device-filters select,:root[data-theme=light] #device-filters button{background:#f1f5f9;color:#1e293b}
+        #device-filters button{cursor:pointer}#device-filters p{font-size:var(--tp-text-sm);margin:var(--tp-space-2) 0}
+        #device-filters [role=alert]{color:var(--tp-danger-text)}
     `;
     document.head.append(style);
     before.before(section);
     const invalid = (condition) => condition.field === "health_score" && condition.value.trim() !== "" && (!Number.isFinite(Number(condition.value)) || Number(condition.value) < 0 || Number(condition.value) > 100);
     const update = () => {
       section.querySelector("[role=alert]").textContent = conditions.some(invalid) ? text2("invalid") : "";
-      changed();
+      const summary = section.querySelector("summary");
+      if (summary) summary.textContent = `${text2("title")} (${conditions.filter((condition) => condition.value.trim()).length})`;
+      changed(conditions.map((condition) => ({ ...condition })));
     };
     const render = () => {
-      section.innerHTML = `<h3 id="device-filters-title">${esc(text2("title"))}</h3><p>${esc(text2("hint"))}</p><div id="device-filter-rows"></div><button type="button" id="device-filter-add">${esc(text2("add"))}</button> <button type="button" id="device-filter-clear">${esc(text2("clear"))}</button><p role="alert"></p>`;
+      const open = section.querySelector("details")?.open ?? false;
+      section.innerHTML = `<details ${open ? "open" : ""}><summary id="device-filters-title">${esc(text2("title"))} (${conditions.filter((condition) => condition.value.trim()).length})</summary><p>${esc(text2("hint"))}</p><div id="device-filter-rows"></div><button type="button" id="device-filter-add">${esc(text2("add"))}</button> <button type="button" id="device-filter-clear">${esc(text2("clear"))}</button><p role="alert"></p></details>`;
       const rows = section.querySelector("#device-filter-rows");
       conditions.forEach((condition, index) => {
         const row = document.createElement("div");
@@ -1275,7 +1283,7 @@ var TracePulseDashboard = (() => {
     };
     render();
     window.addEventListener("tracepulse-language-change", render);
-    return (device) => conditions.every((condition) => {
+    const matches = (device) => conditions.every((condition) => {
       const value = condition.value.trim().toLocaleLowerCase();
       if (!value) return true;
       if (invalid(condition)) return false;
@@ -1303,6 +1311,11 @@ var TracePulseDashboard = (() => {
       if (condition.operator === "not_equals") return values.every((item) => item !== value);
       return values.some((item) => condition.operator === "contains" ? item.includes(value) : condition.operator === "starts_with" ? item.startsWith(value) : item === value);
     });
+    return { matches, clear: () => {
+      conditions.length = 0;
+      render();
+      update();
+    } };
   }
 
   // frontend/src/shared/status.ts
@@ -1407,12 +1420,35 @@ var TracePulseDashboard = (() => {
   // frontend/src/pages/dashboard.ts
   var refreshText = initializeRefreshIndicator(document.getElementById("last-refreshed"));
   var columns = ["ip", "display_name", "name", "tags", "status", "health_score", "last_seen"];
-  var sortColumn = "ip";
-  var sortAscending = true;
+  var storageKey2 = "tracepulse-dashboard-view";
+  var saved = {};
+  try {
+    const raw = sessionStorage.getItem(storageKey2);
+    if (raw) {
+      const value = JSON.parse(raw);
+      if (value && typeof value === "object" && !Array.isArray(value)) saved = value;
+    }
+  } catch (error) {
+    console.warn("Dashboard view state could not be restored", error);
+  }
+  var sortColumn = columns.find((column) => column === saved.sort) || "ip";
+  var sortAscending = typeof saved.ascending === "boolean" ? saved.ascending : true;
   var deletingIps = /* @__PURE__ */ new Set();
   var selectedIds = /* @__PURE__ */ new Set();
-  var searchQuery = "";
+  var searchQuery = typeof saved.search === "string" ? saved.search : "";
+  var filterConditions = validConditions(saved.conditions);
   var matchesFilters = () => true;
+  var clearFilters = () => {
+  };
+  var refreshError = "";
+  var refreshPending = false;
+  function saveView() {
+    try {
+      sessionStorage.setItem(storageKey2, JSON.stringify({ search: searchQuery, sort: sortColumn, ascending: sortAscending, conditions: filterConditions }));
+    } catch (error) {
+      console.warn("Dashboard view state could not be saved", error);
+    }
+  }
   function visibleDevices() {
     const query = searchQuery.trim().toLocaleLowerCase();
     return currentDevices().filter((device) => matchesFilters(device) && (!query || [device.ip, device.name, device.display_name, ...device.tags || []].some((value) => value?.toLocaleLowerCase().includes(query))));
@@ -1473,9 +1509,9 @@ var TracePulseDashboard = (() => {
     const items = attention.map((device) => {
       const reasons = [];
       if (device.error_spike) reasons.push(t("error_spikes"));
-      if (device.status === "offline") reasons.push(t("offline"));
-      else if (device.status === "critical") reasons.push("Critical");
-      else if (device.status === "warning") reasons.push(t("warning"));
+      if (device.status === "offline") reasons.push(t("dashboard_offline"));
+      else if (device.status === "critical") reasons.push(t("dashboard_critical"));
+      else if (device.status === "warning") reasons.push(t("dashboard_warning"));
       return `<li class='attention-item'><a href='/device/${encodeURIComponent(device.ip)}'>${esc(deviceLabel(device))}</a><span class='attention-reason'>${esc(reasons.join(" / "))}</span></li>`;
     }).join("");
     element.innerHTML = `<h2>${t("attention_devices")}</h2><ul class='attention-list'>${items}</ul>`;
@@ -1495,13 +1531,20 @@ var TracePulseDashboard = (() => {
       return sortAscending ? result : -result;
     });
     if (sorted.length === 0) {
-      tbody.innerHTML = currentDevices().length > 0 ? `<tr><td colspan=9 class=empty>${t("no_matching_devices")}</td></tr>` : `<tr><td colspan=9 class=empty>${t("no_devices")} <a href=/discovery>${t("nav_discovery")}</a></td></tr>`;
+      tbody.innerHTML = currentDevices().length > 0 ? `<tr><td colspan=9 class=empty>${esc(t("no_matching_devices"))} <button type="button" class="btn btn-secondary" id="dashboard-clear-filters">${esc(t("dashboard_clear_filters"))}</button></td></tr>` : `<tr><td colspan=9 class=empty>${esc(t("no_devices"))} <a href=/discovery>${esc(t("dashboard_explore"))}</a></td></tr>`;
+      document.getElementById("dashboard-clear-filters")?.addEventListener("click", () => {
+        searchQuery = "";
+        const search = document.getElementById("device-search");
+        if (search) search.value = "";
+        clearFilters();
+        search?.focus();
+      });
       return;
     }
     tbody.innerHTML = sorted.map((device) => {
       const statusBadgeClass = deviceStatusClass(device.status);
       const rowClass = device.error_spike ? " class=spike-row" : "";
-      const spikeBadge = device.error_spike ? "<span class=spike-badge>&#9888; Error Spike</span>" : "";
+      const spikeBadge = device.error_spike ? `<span class=spike-badge>&#9888; ${esc(t("dashboard_error_spike"))}</span>` : "";
       const deleting = deletingIps.has(device.ip);
       const actionButton = `<button type="button" class="device-action-button" data-action-device="${esc(device.ip)}" aria-haspopup="dialog" ${deleting || typeof device.id !== "number" ? "disabled" : ""}>${esc(metadataText("actions"))}</button>`;
       const lastSeen = fmtTime(device.last_seen || device.last_seen_at);
@@ -1509,7 +1552,8 @@ var TracePulseDashboard = (() => {
       const health = typeof device.health_score === "number" && Number.isFinite(device.health_score) ? `<span class="${healthBadgeClass}">${device.health_score}/100</span><span class="health-meter ${healthBadgeClass}" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.min(100, Math.max(0, device.health_score))}" aria-label="${esc(t("health_score"))}"><span class="health-meter-fill" style="width:${Math.min(100, Math.max(0, device.health_score))}%"></span></span>` : "-";
       const checkbox = typeof device.id === "number" ? `<input type="checkbox" data-device-id="${device.id}" aria-label="${esc(`${metadataText("select")} ${device.ip}`)}" ${selectedIds.has(device.id) ? "checked" : ""}>` : "";
       const tags = (device.tags || []).map((tag) => `<span class="device-tag">${esc(tag)}</span>`).join("");
-      return `<tr${rowClass}><td>${checkbox}</td><td><a href="/device/${esc(encodeURIComponent(device.ip))}" style='color:#38bdf8;text-decoration:none'>${esc(device.ip)}</a></td><td>${esc(deviceLabel(device))}${spikeBadge}</td><td>${esc(device.name || "-")}</td><td>${tags ? `<div class="device-tags">${tags}</div>` : "-"}</td><td><span class="${esc(statusBadgeClass)}">${esc(device.status)}</span></td><td>${health}</td><td>${lastSeen}</td><td><div class='row-actions'>${actionButton}</div></td></tr>`;
+      const status2 = ["online", "offline", "warning", "critical", "unknown"].includes(device.status || "") ? t(`dashboard_${device.status}`) : device.status || t("dashboard_unknown");
+      return `<tr${rowClass}><td>${checkbox}</td><td class="dashboard-ip"><a href="/device/${esc(encodeURIComponent(device.ip))}">${esc(device.ip)}</a></td><td>${esc(deviceLabel(device))}${spikeBadge}</td><td>${esc(device.name || "-")}</td><td>${tags ? `<div class="device-tags">${tags}</div>` : "-"}</td><td><span class="${esc(statusBadgeClass)}">${esc(status2)}</span></td><td>${health}</td><td>${lastSeen}</td><td><div class='row-actions'>${actionButton}</div></td></tr>`;
     }).join("");
     tbody.querySelectorAll("[data-action-device]").forEach((button) => {
       button.onclick = () => {
@@ -1546,6 +1590,7 @@ var TracePulseDashboard = (() => {
     if (!columns.includes(column)) return;
     sortAscending = sortColumn === column ? !sortAscending : true;
     sortColumn = column;
+    saveView();
     updateSortIndicators();
     renderTable();
   }
@@ -1565,7 +1610,7 @@ var TracePulseDashboard = (() => {
     const element = document.getElementById("summary-cards");
     if (!element) return;
     const spikeClass = spikes > 0 ? "card card-spike" : "card";
-    element.innerHTML = `<div class='card card-online'><div class='card-num'>${online}</div><div class='card-label'>${t("online")}</div></div><div class='card card-warning'><div class='card-num'>${warning}</div><div class='card-label'>${t("warning")}</div></div><div class='card card-offline'><div class='card-num'>${critical}</div><div class='card-label'>Critical</div></div><div class='card card-offline'><div class='card-num'>${offline}</div><div class='card-label'>${t("offline")}</div></div><div class='card'><div class='card-num'>${devices.length}</div><div class='card-label'>${t("total")}</div></div><div class='${spikeClass}'><div class='card-num'>${spikes}</div><div class='card-label'>${t("error_spikes")}</div></div>`;
+    element.innerHTML = `<div class='card card-online'><div class='card-num'>${online}</div><div class='card-label'>${t("dashboard_online")}</div></div><div class='card card-warning'><div class='card-num'>${warning}</div><div class='card-label'>${t("dashboard_warning")}</div></div><div class='card card-offline'><div class='card-num'>${critical}</div><div class='card-label'>${t("dashboard_critical")}</div></div><div class='card card-offline'><div class='card-num'>${offline}</div><div class='card-label'>${t("dashboard_offline")}</div></div><div class='card'><div class='card-num'>${devices.length}</div><div class='card-label'>${t("total")}</div></div><div class='${spikeClass}'><div class='card-num'>${spikes}</div><div class='card-label'>${t("error_spikes")}</div></div>`;
   }
   function unregisterDevice(encodedIp, encodedName) {
     const ip = decodeURIComponent(encodedIp || "");
@@ -1597,8 +1642,10 @@ ${ip}${name ? ` (${name})` : ""}`)) return;
     const search = document.createElement("input");
     search.id = "device-search";
     search.type = "search";
+    search.value = searchQuery;
     search.oninput = () => {
       searchQuery = search.value;
+      saveView();
       renderTable();
     };
     const count = document.createElement("span");
@@ -1615,8 +1662,20 @@ ${ip}${name ? ` (${name})` : ""}`)) return;
     error.id = "device-load-error";
     error.setAttribute("role", "alert");
     toolbar.append(error);
+    const retry = document.createElement("button");
+    retry.id = "device-load-retry";
+    retry.type = "button";
+    retry.hidden = true;
+    retry.onclick = refresh;
+    toolbar.append(retry);
     table.parentElement.before(toolbar);
-    matchesFilters = initializeDeviceFilters(toolbar, renderTable);
+    const filters = initializeDeviceFilters(toolbar, (conditions) => {
+      filterConditions = conditions;
+      saveView();
+      renderTable();
+    }, filterConditions);
+    matchesFilters = filters.matches;
+    clearFilters = filters.clear;
     const header = document.createElement("th");
     const all = document.createElement("input");
     all.type = "checkbox";
@@ -1633,6 +1692,10 @@ ${ip}${name ? ` (${name})` : ""}`)) return;
     table.querySelector("thead tr").prepend(header);
   }
   function refresh() {
+    if (refreshPending) return;
+    refreshPending = true;
+    const retry = document.getElementById("device-load-retry");
+    if (retry) retry.disabled = true;
     const stopProgress = showRefreshIndicator();
     fetch("/api/devices").then(async (response) => {
       const data = await response.json();
@@ -1642,15 +1705,26 @@ ${ip}${name ? ` (${name})` : ""}`)) return;
       window.DEVICES = devices;
       const error = document.getElementById("device-load-error");
       if (error) error.textContent = "";
+      refreshError = "";
+      if (retry) retry.hidden = true;
       renderTable();
       renderSummary(devices);
       renderAttention(devices);
       updateLastRefreshed();
     }).catch((error) => {
       const message = document.getElementById("device-load-error");
-      if (message) message.textContent = String(error);
+      refreshError = String(error);
+      if (message) message.textContent = `${t("dashboard_refresh_failed")} ${refreshError}`;
+      if (retry) {
+        retry.textContent = t("dashboard_retry");
+        retry.hidden = false;
+      }
       console.warn("refresh failed", error);
-    }).finally(stopProgress);
+    }).finally(() => {
+      refreshPending = false;
+      if (retry) retry.disabled = false;
+      stopProgress();
+    });
   }
   window.renderTable = renderTable;
   window.renderSummary = renderSummary;
@@ -1667,7 +1741,12 @@ ${ip}${name ? ` (${name})` : ""}`)) return;
   document.addEventListener("DOMContentLoaded", () => initializeOnboarding(true));
   window.addEventListener("tracepulse-language-change", () => {
     renderTable();
+    renderSummary();
     renderAttention();
+    const error = document.getElementById("device-load-error");
+    const retry = document.getElementById("device-load-retry");
+    if (error && refreshError) error.textContent = `${t("dashboard_refresh_failed")} ${refreshError}`;
+    if (retry) retry.textContent = t("dashboard_retry");
   });
   return __toCommonJS(dashboard_exports);
 })();
