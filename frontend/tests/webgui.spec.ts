@@ -434,10 +434,23 @@ test("dashboard refresh uses an inline indicator without moving the table", asyn
     await expect(page.locator("#last-refreshed .refresh-status")).toBeVisible();
     await expect.poll(() => typeof finish).toBe("function");
     expect(await table.evaluate(element => element.getBoundingClientRect().top)).toBe(before);
-    expect(await page.locator(".refresh-spinner").evaluate(element => getComputedStyle(element).animationName)).toBe("none");
+    const spinner = page.locator("#last-refreshed .refresh-spinner");
+    await expect(spinner).toHaveCSS("animation-name", "refresh-spin");
+    const initialTransform = await spinner.evaluate(element => getComputedStyle(element).transform);
+    await expect.poll(() => spinner.evaluate(element => getComputedStyle(element).transform)).not.toBe(initialTransform);
+    expect(await page.locator(".refresh-top").evaluate(element => getComputedStyle(element, "::before").animationName)).toBe("none");
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await expect(spinner).toHaveCSS("animation-name", "refresh-spin");
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.addStyleTag({ content: ".refresh-spinner { animation-play-state: paused !important; }" });
+    await expect.poll(() => spinner.evaluate(element => (element as HTMLElement).style.transform)).not.toBe("");
+    const fallbackTransform = await spinner.evaluate(element => (element as HTMLElement).style.transform);
+    await expect.poll(() => spinner.evaluate(element => (element as HTMLElement).style.transform)).not.toBe(fallbackTransform);
+    const spinnerElement = (await spinner.elementHandle())!;
     finish!();
     await expect(page.locator("#last-refreshed .refresh-status")).toBeHidden();
     await expect(page.locator(".refresh-top")).toHaveCount(0);
+    expect(await spinnerElement.evaluate(element => (element as HTMLElement).style.transform)).toBe("");
     expect(await table.evaluate(element => element.getBoundingClientRect().top)).toBe(before);
 });
 

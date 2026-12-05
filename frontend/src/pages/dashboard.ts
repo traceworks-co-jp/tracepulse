@@ -6,7 +6,7 @@ import { initializeDeviceFilters, validConditions, type Condition } from "../sha
 import { deviceStatusClass as statusClass } from "../shared/status";
 import { initializeRefreshIndicator, showRefreshIndicator } from "../shared/refresh-indicator";
 
-const refreshText = initializeRefreshIndicator(document.getElementById("last-refreshed"));
+const refreshText = initializeRefreshIndicator(document.getElementById("last-refreshed"), { animateSpinnerWithReducedMotion: true });
 
 interface DashboardDevice {
     id?: number | null;

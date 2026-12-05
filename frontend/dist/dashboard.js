@@ -1461,7 +1461,7 @@ var TracePulseDashboard = (() => {
   }
 
   // frontend/src/pages/dashboard.ts
-  var refreshText = initializeRefreshIndicator(document.getElementById("last-refreshed"));
+  var refreshText = initializeRefreshIndicator(document.getElementById("last-refreshed"), { animateSpinnerWithReducedMotion: true });
   var columns = ["ip", "display_name", "name", "tags", "status", "health_score", "last_seen"];
   var storageKey2 = "tracepulse-dashboard-view";
   var saved = {};
