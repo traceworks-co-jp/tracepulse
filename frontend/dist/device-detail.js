@@ -696,6 +696,11 @@ var TracePulseDeviceDetail = (() => {
   var analyticsWindow = "60s";
   var analyticsPaused = false;
   var analyticsTimer = null;
+  var analyticsData = null;
+  var analyticsHasData = false;
+  var analyticsLoading = false;
+  var analyticsError = "";
+  var analyticsRequest = null;
   var deviceRefreshTimer = null;
   var ifaceSelected = /* @__PURE__ */ new Set();
   var lastDeviceDetail = null;
@@ -990,16 +995,17 @@ var TracePulseDeviceDetail = (() => {
     const box = document.getElementById("traffic-protocols");
     const section = document.getElementById("traffic-protocols-section");
     if (!box || !section) return;
+    const focused = document.activeElement;
+    const focusedWindow = focused instanceof HTMLButtonElement && box.contains(focused) ? focused.dataset.window : void 0;
+    const focusedId = focused instanceof HTMLElement && box.contains(focused) && ["traffic-pause", "traffic-refresh-interval"].includes(focused.id) ? focused.id : "";
+    analyticsData = data;
     const allProtocols = Array.isArray(data?.protocols) ? data.protocols : [];
     const allTalkers = Array.isArray(data?.top_talkers) ? data.top_talkers : [];
-    section.style.display = allProtocols.length || allTalkers.length ? "block" : "none";
+    if (allProtocols.length || allTalkers.length) analyticsHasData = true;
+    section.style.display = analyticsHasData || analyticsError ? "block" : "none";
     if (section.style.display === "none") return;
     const protocols = allProtocols.filter(includeTrafficItem);
     const talkers = allTalkers.filter(includeTrafficItem);
-    if (protocols.length === 0 && talkers.length === 0) {
-      box.innerHTML = trafficProtocolsEmptyHtml();
-      return;
-    }
     let cursor = 0;
     const stops = protocols.map((item, index) => {
       const start = cursor;
@@ -1024,15 +1030,22 @@ var TracePulseDeviceDetail = (() => {
     }).join("");
     const endpoints = (items) => items.map((item) => `<div class='traffic-legend-item'><span>${esc(item.ip)}</span><span>${Number(item.percentage || 0).toFixed(1)}% \xB7 ${formatBps(item.bps)}</span></div>`).join("");
     const timeseries = (data?.timeseries || []).map((item) => `<tr><td>${esc(item.timestamp)}</td><td>${formatBps(item.udp_bps)}</td><td>${formatBps(item.tcp_bps)}</td><td>${formatBps(item.icmp_bps)}</td></tr>`).join("");
-    box.innerHTML = `<section class='traffic-card traffic-summary-card'><div class='traffic-controls'><span class='traffic-card-label'>${t("traffic_protocols_window")}</span><button type='button' data-window='60s'>${t("traffic_protocols_live")}</button><button type='button' data-window='5m'>${t("traffic_protocols_last_5m")}</button><button type='button' data-window='1h'>${t("traffic_protocols_last_1h")}</button><button type='button' data-window='24h'>${t("traffic_protocols_last_24h")}</button><button type='button' id='traffic-pause'>${analyticsPaused ? t("traffic_protocols_resume") : t("traffic_protocols_pause")}</button><label class='traffic-card-label' for='traffic-refresh-interval'>${t("traffic_protocols_refresh_interval")}</label><select id='traffic-refresh-interval' class='traffic-refresh-select'>${analyticsRefreshOptions.map((seconds) => `<option value='${seconds}'${analyticsPollingMs === seconds * 1e3 ? " selected" : ""}>${seconds}s</option>`).join("")}</select><span class='traffic-card-label'>${t("traffic_protocols_auto_refresh").replace("{seconds}", String(analyticsPollingMs / 1e3))}</span></div><h3>${t("traffic_protocols_summary")} (${esc(analyticsWindow)})</h3><div class='traffic-kpi-row'><div><span>${t("traffic_protocols_total_bps")}</span><strong>${formatBps(summary.total_bps)}</strong></div><div><span>${t("traffic_protocols_packet_rate")}</span><strong>${formatBps(summary.total_pps)} pps</strong></div><div><span>${t("traffic_protocols_active_flows")}</span><strong>${fmtNum(summary.active_flows)}</strong></div><div><span>${t("traffic_protocols_top_protocol")}</span><strong>${esc(summary.top_protocol || "-")}</strong></div></div></section><section class='traffic-card traffic-timeseries-card'><h3>${t("traffic_protocols_timeseries")}</h3><div class='traffic-table-scroll traffic-timeseries-scroll'><table class='talker-table'><thead><tr><th>${t("traffic_protocols_time")}</th><th>UDP</th><th>TCP</th><th>ICMP</th></tr></thead><tbody>${timeseries}</tbody></table></div></section><section class='traffic-card traffic-protocol-card'><h3>${t("traffic_protocols_share")}</h3><div class='traffic-donut-wrap'><div class='traffic-donut' style='background:conic-gradient(${stops.join(",") || "#334155 0 100%"})'></div><div class='traffic-legend'>${legend}</div></div></section><section class='traffic-card traffic-applications-card'><h3>${t("traffic_protocols_applications")}</h3><div class='traffic-scroll-panel traffic-share-list'>${applications || trafficProtocolsEmptyHtml()}</div></section><section class='traffic-card traffic-endpoints-card'><h3>${t("traffic_protocols_top_sources")}</h3><div class='traffic-scroll-panel traffic-legend'>${endpoints(data?.top_sources || []) || trafficProtocolsEmptyHtml()}</div></section><section class='traffic-card traffic-endpoints-card'><h3>${t("traffic_protocols_top_destinations")}</h3><div class='traffic-scroll-panel traffic-legend'>${endpoints(data?.top_destinations || []) || trafficProtocolsEmptyHtml()}</div></section><section class='traffic-card traffic-talkers-card'><h3>${t("traffic_protocols_top_talkers")}</h3><div class='traffic-table-scroll'><table class='talker-table traffic-talkers-table'><thead><tr><th>${t("traffic_protocols_source")}</th><th>${t("traffic_protocols_destination")}</th><th>${t("traffic_protocols_protocol")}</th><th>${t("traffic_protocols_application")}</th><th>bps</th><th>pps</th><th>${t("traffic_protocols_tcp_flags")}</th><th>${t("traffic_protocols_in_if")}</th><th>${t("traffic_protocols_out_if")}</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
+    const windowButton = (window2, label) => `<button type='button' data-window='${window2}' aria-pressed='${analyticsWindow === window2}'>${t(label)}</button>`;
+    const controls = `<div class='traffic-controls'><span class='traffic-card-label'>${t("traffic_protocols_window")}</span>${windowButton("60s", "traffic_protocols_live")}${windowButton("5m", "traffic_protocols_last_5m")}${windowButton("1h", "traffic_protocols_last_1h")}${windowButton("24h", "traffic_protocols_last_24h")}<button type='button' id='traffic-pause'>${analyticsPaused ? t("traffic_protocols_resume") : t("traffic_protocols_pause")}</button><label class='traffic-card-label' for='traffic-refresh-interval'>${t("traffic_protocols_refresh_interval")}</label><select id='traffic-refresh-interval' class='traffic-refresh-select'>${analyticsRefreshOptions.map((seconds) => `<option value='${seconds}'${analyticsPollingMs === seconds * 1e3 ? " selected" : ""}>${seconds}s</option>`).join("")}</select><span class='traffic-card-label'>${t("traffic_protocols_auto_refresh").replace("{seconds}", String(analyticsPollingMs / 1e3))}</span></div>`;
+    const empty = analyticsError ? `<p class='traffic-error' role='alert'>${esc(t("traffic_protocols_error"))}: ${esc(analyticsError)}</p>` : analyticsLoading ? `<p class='traffic-empty' role='status'>${t("traffic_protocols_loading")}</p>` : trafficProtocolsEmptyHtml();
+    box.innerHTML = protocols.length === 0 && talkers.length === 0 ? `<section class='traffic-card traffic-summary-card'>${controls}${empty}</section>` : `<section class='traffic-card traffic-summary-card'>${controls}<h3>${t("traffic_protocols_summary")} (${esc(analyticsWindow)})</h3><div class='traffic-kpi-row'><div><span>${t("traffic_protocols_total_bps")}</span><strong>${formatBps(summary.total_bps)}</strong></div><div><span>${t("traffic_protocols_packet_rate")}</span><strong>${formatBps(summary.total_pps)} pps</strong></div><div><span>${t("traffic_protocols_active_flows")}</span><strong>${fmtNum(summary.active_flows)}</strong></div><div><span>${t("traffic_protocols_top_protocol")}</span><strong>${esc(summary.top_protocol || "-")}</strong></div></div></section><section class='traffic-card traffic-timeseries-card'><h3>${t("traffic_protocols_timeseries")}</h3><div class='traffic-table-scroll traffic-timeseries-scroll'><table class='talker-table'><thead><tr><th>${t("traffic_protocols_time")}</th><th>UDP</th><th>TCP</th><th>ICMP</th></tr></thead><tbody>${timeseries}</tbody></table></div></section><section class='traffic-card traffic-protocol-card'><h3>${t("traffic_protocols_share")}</h3><div class='traffic-donut-wrap'><div class='traffic-donut' style='background:conic-gradient(${stops.join(",") || "#334155 0 100%"})'></div><div class='traffic-legend'>${legend}</div></div></section><section class='traffic-card traffic-applications-card'><h3>${t("traffic_protocols_applications")}</h3><div class='traffic-scroll-panel traffic-share-list'>${applications || trafficProtocolsEmptyHtml()}</div></section><section class='traffic-card traffic-endpoints-card'><h3>${t("traffic_protocols_top_sources")}</h3><div class='traffic-scroll-panel traffic-legend'>${endpoints(data?.top_sources || []) || trafficProtocolsEmptyHtml()}</div></section><section class='traffic-card traffic-endpoints-card'><h3>${t("traffic_protocols_top_destinations")}</h3><div class='traffic-scroll-panel traffic-legend'>${endpoints(data?.top_destinations || []) || trafficProtocolsEmptyHtml()}</div></section><section class='traffic-card traffic-talkers-card'><h3>${t("traffic_protocols_top_talkers")}</h3><div class='traffic-table-scroll'><table class='talker-table traffic-talkers-table'><thead><tr><th>${t("traffic_protocols_source")}</th><th>${t("traffic_protocols_destination")}</th><th>${t("traffic_protocols_protocol")}</th><th>${t("traffic_protocols_application")}</th><th>bps</th><th>pps</th><th>${t("traffic_protocols_tcp_flags")}</th><th>${t("traffic_protocols_in_if")}</th><th>${t("traffic_protocols_out_if")}</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
     box.querySelectorAll("[data-window]").forEach((button) => button.addEventListener("click", () => {
       analyticsWindow = button.dataset.window || "60s";
-      refreshTrafficProtocols();
+      analyticsError = "";
+      analyticsLoading = true;
+      renderTrafficProtocols(null);
+      refreshTrafficProtocols(true);
     }));
     box.querySelector("#traffic-pause")?.addEventListener("click", () => {
       analyticsPaused = !analyticsPaused;
       scheduleAnalyticsPolling();
-      refreshTrafficProtocols();
+      renderTrafficProtocols(analyticsData);
+      if (!analyticsPaused) refreshTrafficProtocols(true);
     });
     box.querySelector("#traffic-refresh-interval")?.addEventListener("change", (event) => {
       const seconds = Number(event.target.value);
@@ -1042,10 +1055,35 @@ var TracePulseDeviceDetail = (() => {
       scheduleAnalyticsPolling();
       renderTrafficProtocols(data);
     });
+    const nextFocus = focusedWindow ? Array.from(box.querySelectorAll("[data-window]")).find((button) => button.dataset.window === focusedWindow) : focusedId ? box.querySelector(`#${focusedId}`) : null;
+    nextFocus?.focus({ preventScroll: true });
   }
-  function refreshTrafficProtocols() {
-    if (analyticsPaused || document.visibilityState === "hidden") return;
-    fetch(`/api/flow/analytics?window=${encodeURIComponent(analyticsWindow)}&limit=10`, { cache: "no-store" }).then((response) => response.json()).then(renderTrafficProtocols).catch(() => renderTrafficProtocols(null));
+  function refreshTrafficProtocols(force = false) {
+    if (!force && analyticsPaused || document.visibilityState === "hidden") return;
+    if (analyticsRequest && !force) return;
+    analyticsRequest?.abort();
+    const controller = new AbortController();
+    analyticsRequest = controller;
+    fetch(`/api/flow/analytics?window=${encodeURIComponent(analyticsWindow)}&limit=10`, { cache: "no-store", signal: controller.signal }).then(async (response) => {
+      const body = await response.json();
+      if (!body || typeof body !== "object") throw new Error("Invalid analytics response");
+      const data = body;
+      if (!response.ok || data.error) throw new Error(data.error || `HTTP ${response.status}`);
+      if (!Array.isArray(data.protocols) || !Array.isArray(data.top_talkers)) throw new Error("Invalid analytics response");
+      return data;
+    }).then((data) => {
+      if (analyticsRequest !== controller) return;
+      analyticsError = "";
+      analyticsLoading = false;
+      renderTrafficProtocols(data);
+    }).catch((error) => {
+      if (analyticsRequest !== controller) return;
+      analyticsError = error instanceof Error ? error.message : String(error);
+      analyticsLoading = false;
+      renderTrafficProtocols(null);
+    }).finally(() => {
+      if (analyticsRequest === controller) analyticsRequest = null;
+    });
   }
   function scheduleAnalyticsPolling() {
     if (analyticsTimer !== null) window.clearInterval(analyticsTimer);
@@ -1650,7 +1688,8 @@ var TracePulseDeviceDetail = (() => {
       renderSnmpProfile(lastDeviceDetail);
     }
     updateLastRefreshed();
-    refreshTrafficProtocols();
+    if (analyticsPaused) renderTrafficProtocols(analyticsData);
+    else refreshTrafficProtocols();
   };
   initializeHistoryControls();
   void loadMonitoringHistory();

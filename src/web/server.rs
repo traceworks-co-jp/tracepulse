@@ -1368,9 +1368,11 @@ fn api_flow_analytics(repo: &Arc<Mutex<Repository>>, window_seconds: i64, limit:
         talker.pps,
         tcp_flags_json(talker.tcp_flags),
         talker.ingress_if_index.map_or_else(|| "null".to_string(), |value| value.to_string()),
-        escape_json(&flow_interface_name(talker.ingress_if_index, talker.ingress_if_name.as_deref())),
+        serde_json::to_string(&flow_interface_name(talker.ingress_if_index, talker.ingress_if_name.as_deref()))
+            .expect("serializing an interface name cannot fail"),
         talker.egress_if_index.map_or_else(|| "null".to_string(), |value| value.to_string()),
-        escape_json(&flow_interface_name(talker.egress_if_index, talker.egress_if_name.as_deref())),
+        serde_json::to_string(&flow_interface_name(talker.egress_if_index, talker.egress_if_name.as_deref()))
+            .expect("serializing an interface name cannot fail"),
       )
     })
     .collect::<Vec<_>>()
@@ -5339,6 +5341,7 @@ const DEVICE_DETAIL_CSS: &str = "<style>
     .traffic-refresh-select { background:#334155; color:#cbd5e1; border:1px solid #475569; border-radius:.3rem; padding:.3rem .45rem; font-size:.75rem; }
     .traffic-controls button { background:#334155; color:#cbd5e1; border:1px solid #475569; border-radius:.3rem; padding:.3rem .55rem; font-size:.75rem; cursor:pointer; }
     .traffic-controls button:hover { background:#475569; color:#fff; }
+    .traffic-controls button[aria-pressed='true'] { font-weight:700; text-decoration:underline; }
     .traffic-kpi-row { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:.75rem; }
     .traffic-kpi-row div { display:grid; gap:.2rem; padding:.65rem .75rem; background:rgba(30,41,59,.62); border-radius:.35rem; }
     .traffic-kpi-row span { color:#94a3b8; font-size:.72rem; }
@@ -5363,6 +5366,8 @@ const DEVICE_DETAIL_CSS: &str = "<style>
   .talker-table th { color:#94a3b8; }
     .traffic-talkers-table { min-width:980px; }
   .traffic-empty { color:#64748b; font-style:italic; padding:.75rem 0; }
+  .traffic-error { color:#fca5a5; overflow-wrap:anywhere; }
+  html[data-theme='light'] .traffic-error { color:#b91c1c; }
   .traffic-note { margin:-.35rem 0 .85rem; color:#94a3b8; font-size:.82rem; }
     html[data-theme='light'] .traffic-card { background:#fff; border-color:#d5e0e8; }
     html[data-theme='light'] .traffic-card h3 { color:#152337; }
@@ -6999,13 +7004,18 @@ mod tests {
             })
             .expect("flow should save");
         let repository = Arc::new(Mutex::new(repository));
-        let body = api_flow_analytics(&repository, 60, 10);
-        assert!(body.contains("\"summary\""));
-        assert!(body.contains("\"protocols\""));
-        assert!(body.contains("\"top_talkers\""));
-        assert!(body.contains("\"packets\""));
-        assert!(body.contains("\"tcp_flags\""));
-        assert!(body.contains("\"ingress_if_index\":7"));
+        let body = api_flow_analytics(&repository, 300, 10);
+        let data: serde_json::Value =
+            serde_json::from_str(&body).expect("valid flow analytics JSON");
+        assert!(data["summary"].is_object());
+        assert!(data["protocols"].is_array());
+        let talker = &data["top_talkers"][0];
+        assert_eq!(talker["packets"], 10);
+        assert_eq!(talker["tcp_flags"], serde_json::json!(["SYN", "ACK"]));
+        assert_eq!(talker["ingress_if_index"], 7);
+        assert_eq!(talker["ingress_if_name"], "if-7");
+        assert_eq!(talker["egress_if_index"], 8);
+        assert_eq!(talker["egress_if_name"], "if-8");
         let _ = std::fs::remove_file(path);
     }
 
@@ -7362,6 +7372,12 @@ mod tests {
             observed_at: "2026-09-12 12:00:00".to_string(),
         }];
         let body = api_live_flow_analytics(&records, 60, 10);
+        let data: serde_json::Value =
+            serde_json::from_str(&body).expect("valid live analytics JSON");
+        assert_eq!(
+            data["top_talkers"][0]["tcp_flags"],
+            serde_json::json!(["SYN", "ACK"])
+        );
         for section in [
             "summary",
             "timeseries",
@@ -7407,7 +7423,7 @@ mod tests {
                 id: None,
                 device_id,
                 if_index: 7,
-                if_name: "GigabitEthernet1".to_string(),
+                if_name: "Gigabit\"Ethernet\\1\tport".to_string(),
                 link_status: "up".to_string(),
                 in_errors: 0,
                 out_errors: 0,
@@ -7448,11 +7464,16 @@ mod tests {
                 observed_at: now,
             })
             .expect("flow should save");
-        let body = api_flow_analytics(&Arc::new(Mutex::new(repository)), 3600, 10);
-        assert!(body.contains("GigabitEthernet1"));
-        assert!(body.contains("tcp_flags"));
-        assert!(body.contains("SYN") || body.contains("ACK"));
-        assert!(body.contains("Internal/Local"));
+        let repository = Arc::new(Mutex::new(repository));
+        for window in [3600, 86400] {
+            let body = api_flow_analytics(&repository, window, 10);
+            let data: serde_json::Value =
+                serde_json::from_str(&body).expect("valid flow analytics JSON");
+            let talker = &data["top_talkers"][0];
+            assert_eq!(talker["ingress_if_name"], "Gigabit\"Ethernet\\1\tport");
+            assert_eq!(talker["egress_if_name"], "Internal/Local");
+            assert_eq!(talker["tcp_flags"], serde_json::json!(["SYN", "ACK"]));
+        }
         let _ = std::fs::remove_file(path);
     }
 

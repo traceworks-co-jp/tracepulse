@@ -828,6 +828,142 @@ test("device traffic and error breakdown panels adapt to light mode", async ({ p
     await page.request.delete("/api/device/192.0.2.253");
 });
 
+test("traffic window controls remain available for empty results and errors", async ({ page }) => {
+    const ip = "192.0.2.240";
+    await page.request.post("/api/discovery/register", { data: [{ ip, name: "traffic-window-test", community: "public" }] });
+    try {
+        await page.addInitScript(() => localStorage.setItem("tracepulse-onboarding-v1", "done"));
+        await page.route(`**/api/device/${ip}`, route => route.fulfill({ json: {
+            ip, name: "traffic-window-test", status: "online", metrics: [], alerts: [], spikes: [],
+            interfaces: [{ if_index: 1, if_name: "Gi0/1", link_status: "up", metrics: {} }],
+        } }));
+        const windows: string[] = [];
+        let failedRequests = 0;
+        await page.route("**/api/flow/analytics*", route => {
+            const window = new URL(route.request().url()).searchParams.get("window") || "";
+            windows.push(window);
+            if (window === "5m") return route.fulfill(++failedRequests === 1
+                ? { status: 500, json: { error: "Flow query failed" } }
+                : { json: { error: "Repository unavailable" } });
+            return route.fulfill({ json: {
+                summary: { total_bps: 800, total_pps: 1, active_flows: 1, top_protocol: "TCP" },
+                protocols: window === "1h" ? [] : [{ protocol: "TCP", percentage: 100, bps: 800, if_index: 1 }],
+                applications: [], top_sources: [], top_destinations: [], top_talkers: [], timeseries: [],
+            } });
+        });
+        await page.goto(`/device/${ip}`);
+        const section = page.locator("#traffic-protocols-section");
+        await expect(section).toBeVisible();
+        await expect(section.locator(".traffic-protocol-card .traffic-legend")).toContainText("TCP");
+
+        await section.locator("[data-window='1h']").focus();
+        await page.keyboard.press("Enter");
+        await expect(section).toBeVisible();
+        await expect(section.locator(".traffic-empty")).toHaveText("No flow records for the selected window or interfaces.");
+        await expect(section.locator("[data-window='1h']")).toHaveAttribute("aria-pressed", "true");
+        await expect(section.locator("[data-window='1h']")).toBeFocused();
+        await section.locator("[data-window='5m']").click();
+        await expect(section.locator("[role='alert']")).toContainText("Flow query failed");
+        await section.locator("[data-window='5m']").click();
+        await expect(section.locator("[role='alert']")).toContainText("Repository unavailable");
+        await expect(section.locator("[data-window='24h']")).toBeVisible();
+        await section.locator("[data-window='24h']").click();
+        await expect(section.locator(".traffic-protocol-card .traffic-legend")).toContainText("TCP");
+        await expect(section.locator("h3").first()).toContainText("24h");
+
+        await section.locator("#traffic-pause").click();
+        await expect(section.locator("#traffic-pause")).toHaveText("Resume");
+        await section.locator("[data-window='1h']").click();
+        await expect(section.locator(".traffic-empty")).toBeVisible();
+        expect(windows.filter(window => window === "1h")).toHaveLength(2);
+        await section.locator("#traffic-pause").click();
+        await expect(section.locator("#traffic-pause")).toHaveText("Pause");
+        await section.locator("[data-window='24h']").click();
+        await expect(section.locator(".traffic-protocol-card .traffic-legend")).toContainText("TCP");
+
+        await page.evaluate(() => window.selectAllInterfaces?.(false));
+        await page.evaluate(() => window.refreshTrafficProtocols?.());
+        await expect(section.locator(".traffic-empty")).toBeVisible();
+        await expect(section.locator("[data-window='60s']")).toBeVisible();
+        await page.evaluate(() => window.selectAllInterfaces?.(true));
+        await page.evaluate(() => window.refreshTrafficProtocols?.());
+        await expect(section.locator(".traffic-protocol-card .traffic-legend")).toContainText("TCP");
+    } finally {
+        await page.request.delete(`/api/device/${ip}`);
+    }
+});
+
+test("traffic panel appears after flow data arrives", async ({ page }) => {
+    const ip = "192.0.2.242";
+    await page.request.post("/api/discovery/register", { data: [{ ip, name: "traffic-empty-test", community: "public" }] });
+    try {
+        await page.addInitScript(() => localStorage.setItem("tracepulse-onboarding-v1", "done"));
+        await page.route(`**/api/device/${ip}`, route => route.fulfill({ json: {
+            ip, name: "traffic-empty-test", status: "online", metrics: [], alerts: [], spikes: [], interfaces: [],
+        } }));
+        let hasData = false;
+        let requests = 0;
+        await page.route("**/api/flow/analytics*", route => {
+            requests++;
+            return route.fulfill({ json: {
+                protocols: hasData ? [{ protocol: "TCP", percentage: 100, bps: 800 }] : [],
+                top_talkers: [], applications: [], top_sources: [], top_destinations: [], timeseries: [],
+            } });
+        });
+        await page.goto(`/device/${ip}`);
+        await expect.poll(() => requests).toBeGreaterThan(0);
+        const section = page.locator("#traffic-protocols-section");
+        await expect(section).toBeHidden();
+        hasData = true;
+        await expect.poll(async () => {
+            await page.evaluate(() => window.refreshTrafficProtocols?.());
+            return section.isVisible();
+        }).toBe(true);
+        await expect(section.locator(".traffic-protocol-card .traffic-legend")).toContainText("TCP");
+    } finally {
+        await page.request.delete(`/api/device/${ip}`);
+    }
+});
+
+test("traffic window changes ignore a delayed response for an older selection", async ({ page }) => {
+    const ip = "192.0.2.241";
+    await page.request.post("/api/discovery/register", { data: [{ ip, name: "traffic-race-test", community: "public" }] });
+    try {
+        await page.addInitScript(() => localStorage.setItem("tracepulse-onboarding-v1", "done"));
+        await page.route(`**/api/device/${ip}`, route => route.fulfill({ json: {
+            ip, name: "traffic-race-test", status: "online", metrics: [], alerts: [], spikes: [], interfaces: [],
+        } }));
+        let releaseOld: (() => void) | undefined;
+        let oldFinished = false;
+        await page.route("**/api/flow/analytics*", async route => {
+            const window = new URL(route.request().url()).searchParams.get("window");
+            if (window === "1h") await new Promise<void>(resolve => { releaseOld = resolve; });
+            try {
+                await route.fulfill({ json: {
+                    protocols: [{ protocol: window === "1h" ? "OLD" : "TCP", percentage: 100, bps: 800 }],
+                    top_talkers: [], applications: [], top_sources: [], top_destinations: [], timeseries: [],
+                } });
+            } finally {
+                if (window === "1h") oldFinished = true;
+            }
+        });
+        await page.goto(`/device/${ip}`);
+        const section = page.locator("#traffic-protocols-section");
+        await expect(section.locator(".traffic-protocol-card .traffic-legend")).toContainText("TCP");
+        await section.locator("[data-window='1h']").click();
+        await expect.poll(() => typeof releaseOld).toBe("function");
+        await section.locator("[data-window='24h']").click();
+        await expect(section.locator("[data-window='24h']")).toHaveAttribute("aria-pressed", "true");
+        await expect(section.locator(".traffic-protocol-card .traffic-legend")).toContainText("TCP");
+        releaseOld!();
+        await expect.poll(() => oldFinished).toBe(true);
+        await expect(section.locator(".traffic-protocol-card .traffic-legend")).not.toContainText("OLD");
+        await expect(section.locator("h3").first()).toContainText("24h");
+    } finally {
+        await page.request.delete(`/api/device/${ip}`);
+    }
+});
+
 test("discovery progress and result banners use light status colors", async ({ page }) => {
     await page.goto("/discovery");
     await page.evaluate(() => {
