@@ -40,6 +40,7 @@ if (root) {
     let limit = 20;
     let offset = 0;
     let result: AlertHistoryPage | undefined;
+    let emptyState: "empty" | "filtered" | undefined;
     let loading = false;
     let busy = false;
     let error = "";
@@ -48,6 +49,30 @@ if (root) {
 
     const t = (key: string): string => typeof window.t === "function" ? window.t(key) : key;
     const tx = (key: string): string => escapeHtml(t(key));
+    const typeKeys: Record<string, string> = {
+        DEVICE_OFFLINE: "alerts_type_device_offline",
+        PORT_LINK_DOWN: "alerts_type_port_link_down",
+        LINK_DOWN: "alerts_type_port_link_down",
+        CPU_HIGH: "alerts_type_cpu_high",
+        MEMORY_HIGH: "alerts_type_memory_high",
+        BANDWIDTH_HIGH: "alerts_type_bandwidth_high",
+        ERROR_RATE_HIGH: "alerts_type_error_rate_high",
+        SPIKE: "alerts_type_spike",
+        INTERFACE_ERROR_SPIKE: "alerts_type_spike",
+        ERROR_RATE: "alerts_type_error_rate",
+        HEALTH_DEGRADED: "alerts_type_health_degraded",
+        MAINTENANCE_RESUMED_SYSTEM_METRICS: "alerts_type_maintenance_metrics",
+        MAINTENANCE_RESUMED_AVAILABILITY: "alerts_type_maintenance_availability",
+    };
+    const typeLabel = (value: string): string => {
+        const code = value.toUpperCase();
+        const resolved = code.startsWith("RESOLVED_");
+        const key = typeKeys[resolved ? code.slice("RESOLVED_".length) : code];
+        if (!key) return value;
+        const label = t(key);
+        return resolved ? t("alerts_type_resolved").replace("{type}", label) : label;
+    };
+    const hasFilters = (): boolean => !!(filters.q || filters.severity || filters.days || filters.status !== "all");
     const filterParams = (pageOffset = offset, pageLimit = limit): URLSearchParams => {
         const params = new URLSearchParams({
             limit: String(pageLimit),
@@ -71,18 +96,29 @@ if (root) {
     };
     const fetchPage = (pageOffset = offset, pageLimit = limit): Promise<AlertHistoryPage> =>
         request<AlertHistoryPage>(`/api/alerts?${filterParams(pageOffset, pageLimit)}`);
+    const classifyEmpty = async (page: AlertHistoryPage): Promise<"empty" | "filtered" | undefined> => {
+        if (page.total > 0) return undefined;
+        if (!hasFilters()) return "empty";
+        const all = await request<AlertHistoryPage>("/api/alerts?limit=1&offset=0&status=all");
+        return all.total > 0 ? "filtered" : "empty";
+    };
 
     const renderRows = (): string => {
         const items = result?.items || [];
         if (loading && !result) return `<tr><td class="empty" colspan="8">${tx("alerts_loading")}</td></tr>`;
-        if (items.length === 0) return `<tr><td class="empty" colspan="8">${tx("alerts_no_results")}</td></tr>`;
+        if (!result) return "";
+        if (items.length === 0) return `<tr><td class="empty alerts-empty" colspan="8">
+            ${tx(emptyState === "filtered" ? "alerts_no_results" : "alerts_empty")}
+            ${hasFilters() ? `<button class="btn btn-secondary" id="alerts-clear-filters" type="button">${tx("alerts_clear_filters")}</button>` : ""}
+        </td></tr>`;
         return items.map((item) => {
-            const severity = ["critical", "warning", "info"].includes(item.severity) ? item.severity : "info";
+            const severity = ["critical", "warning", "info"].includes(item.severity) ? item.severity : "unknown";
+            const severityLabel = severity === "unknown" ? item.severity : t(`alerts_severity_${severity}`);
             const status = item.acknowledged_at
                 ? `<span class="alert-acknowledged">${tx("alerts_acknowledged")}</span>`
                 : document.body.dataset.role === "viewer"
                     ? `<span>${tx("alerts_status_unacknowledged")}</span>`
-                    : `<button class="btn alerts-ack-button" type="button" data-alert-ack="${item.id}" ${busy || loading ? "disabled" : ""}><span class="alerts-ack-icon" aria-hidden="true">✓</span>${tx("alerts_acknowledge")}</button>`;
+                    : `<button class="btn btn-secondary alerts-ack-button" type="button" data-alert-ack="${item.id}" ${busy || loading ? "disabled" : ""}><span class="alerts-ack-icon" aria-hidden="true">✓</span>${tx("alerts_acknowledge")}</button>`;
             const acknowledgedAt = item.acknowledged_at
                 ? `<time class="alerts-acknowledged-time" datetime="${escapeHtml(item.acknowledged_at)}">${escapeHtml(fmtTime(item.acknowledged_at))}</time>`
                 : "-";
@@ -90,8 +126,8 @@ if (root) {
                 <td class="alerts-time-cell"><time datetime="${escapeHtml(item.created_at)}">${escapeHtml(fmtTime(item.created_at))}</time></td>
                 <td class="alerts-device-cell"><a href="/device/${escapeHtml(encodeURIComponent(item.device_ip))}">${escapeHtml(item.device_name)}</a></td>
                 <td class="alerts-ip-cell">${escapeHtml(item.device_ip)}</td>
-                <td class="alerts-type-cell">${escapeHtml(item.alert_type)}</td>
-                <td><span class="alert-severity sev-${severity}">${tx(`alerts_severity_${severity}`)}</span></td>
+                <td class="alerts-type-cell"><span>${escapeHtml(typeLabel(item.alert_type))}</span></td>
+                <td><span class="alert-severity sev-${severity}">${escapeHtml(severityLabel)}</span></td>
                 <td class="alerts-details-cell">${escapeHtml(item.details)}</td>
                 <td class="alerts-status-cell">${status}</td>
                 <td class="alerts-acknowledged-at-cell">${acknowledgedAt}</td>
@@ -116,9 +152,8 @@ if (root) {
                     <div class="alerts-stat"><span>${tx("alerts_unacknowledged_count")}</span><strong id="alerts-unacknowledged">${unacknowledged}</strong></div>
                 </div>
                 <div class="alerts-toolbar">
-                    <button class="btn btn-primary" id="alerts-ack-all" type="button" ${busy || loading || unacknowledged === 0 || filters.status === "acknowledged" ? "disabled" : ""}>${tx("alerts_acknowledge_all")}</button>
+                    <button class="btn btn-secondary" id="alerts-ack-all" type="button" ${busy || loading || unacknowledged === 0 || filters.status === "acknowledged" ? "disabled" : ""}>${tx("alerts_acknowledge_all")}</button>
                     <button class="btn btn-secondary" id="alerts-export" type="button" ${busy || loading ? "disabled" : ""}>${tx("alerts_export_csv")}</button>
-                    <button class="btn btn-secondary" id="alerts-clear" type="button" ${busy || loading || total === 0 ? "disabled" : ""}>${tx("alerts_clear_history")}</button>
                 </div>
             </div>
             <form class="alerts-filter-form" id="alerts-filter-form">
@@ -165,6 +200,9 @@ if (root) {
                     <button class="btn btn-secondary" id="alerts-next" type="button" ${busy || loading || offset + limit >= total ? "disabled" : ""}>${tx("alerts_next")}</button>
                 </div>
             </div>
+            <div class="alerts-danger-zone">
+                <button class="btn btn-row-danger" id="alerts-clear" type="button" ${busy || loading || total === 0 ? "disabled" : ""}>${tx("alerts_clear_history")}</button>
+            </div>
             <dialog class="alerts-dialog" id="alerts-clear-dialog">
                 <h2>${tx("alerts_clear_dialog_title")}</h2>
                 <p>${tx("alerts_clear_dialog_body")}</p>
@@ -191,6 +229,12 @@ if (root) {
         root.querySelector<HTMLSelectElement>("#alerts-status")?.addEventListener("change", () => root.querySelector<HTMLFormElement>("#alerts-filter-form")?.requestSubmit());
         root.querySelector<HTMLSelectElement>("#alerts-severity")?.addEventListener("change", () => root.querySelector<HTMLFormElement>("#alerts-filter-form")?.requestSubmit());
         root.querySelector<HTMLSelectElement>("#alerts-days")?.addEventListener("change", () => root.querySelector<HTMLFormElement>("#alerts-filter-form")?.requestSubmit());
+        root.querySelector<HTMLButtonElement>("#alerts-clear-filters")?.addEventListener("click", () => {
+            filters = { q: "", severity: "", status: "all", days: "" };
+            offset = 0;
+            message = "";
+            void load();
+        });
         root.querySelector<HTMLSelectElement>("#alerts-page-size")?.addEventListener("change", (event) => {
             limit = Number((event.currentTarget as HTMLSelectElement).value);
             offset = 0;
@@ -243,7 +287,11 @@ if (root) {
             } else if (next.total === 0) {
                 offset = 0;
             }
-            if (sequence === requestSequence) result = next;
+            const nextEmptyState = await classifyEmpty(next);
+            if (sequence === requestSequence) {
+                result = next;
+                emptyState = nextEmptyState;
+            }
         } catch (failure) {
             if (sequence === requestSequence) error = String(failure);
         } finally {
@@ -269,12 +317,15 @@ if (root) {
             } else if (action === "clear-all") {
                 message = t("alerts_history_cleared");
             }
-            result = await fetchPage();
-            if (result.total === 0) offset = 0;
-            else if (offset >= result.total) {
-                offset = Math.floor((result.total - 1) / limit) * limit;
-                result = await fetchPage();
+            let next = await fetchPage();
+            if (next.total === 0) offset = 0;
+            else if (offset >= next.total) {
+                offset = Math.floor((next.total - 1) / limit) * limit;
+                next = await fetchPage();
             }
+            const nextEmptyState = await classifyEmpty(next);
+            result = next;
+            emptyState = nextEmptyState;
         } catch (failure) {
             error = String(failure);
         } finally {
@@ -293,7 +344,15 @@ if (root) {
         try {
             await request<ApiResponse>(`/api/alerts/${id}/ack`, { method: "POST", body: "{}" });
             message = t("alerts_acknowledged_one");
-            result = await fetchPage();
+            let next = await fetchPage();
+            if (next.total === 0) offset = 0;
+            else if (offset >= next.total) {
+                offset = Math.floor((next.total - 1) / limit) * limit;
+                next = await fetchPage();
+            }
+            const nextEmptyState = await classifyEmpty(next);
+            result = next;
+            emptyState = nextEmptyState;
         } catch (failure) {
             error = String(failure);
         } finally {
