@@ -1156,7 +1156,7 @@ fn handle_connection(stream: TcpStream, context: ConnectionContext) -> Result<()
         ("GET", "/api/settings") => respond_json(stream, "200 OK", api_get_settings(&cfg)),
         ("POST", "/diagnostics") => respond_html(
             stream,
-            page_diagnostics_from_params(parse_form(&req.body), &cfg, web_extension.as_deref()),
+            page_diagnostics_from_params(parse_form(&req.body), &cfg, web_extension.as_deref(), true),
         ),
         ("GET", "/api/alert-thresholds") => {
             respond_json(stream, "200 OK", api_alert_thresholds(&cfg))
@@ -4416,13 +4416,14 @@ fn page_diagnostics(
     let query = path.split_once('?').map(|(_, q)| q).unwrap_or("");
     let mut params = parse_form(query);
     params.remove("community");
-    page_diagnostics_from_params(params, cfg, extension)
+    page_diagnostics_from_params(params, cfg, extension, false)
 }
 
 fn page_diagnostics_from_params(
     params: HashMap<String, String>,
     cfg: &Arc<Mutex<AppConfig>>,
     extension: Option<&dyn WebExtensionProvider>,
+    run_diagnostics: bool,
 ) -> String {
     use crate::snmp::SnmpClient;
     let default_community = cfg
@@ -4535,7 +4536,7 @@ fn page_diagnostics_from_params(
     }
 
     let mut result_html = String::new();
-    if !ip.trim().is_empty() {
+    if run_diagnostics && !ip.trim().is_empty() {
         let client = {
             let overrides = cfg.lock().ok().map(|c| c.snmp.clone()).unwrap_or_default();
             SnmpClient::with_snmp_config(community.clone(), overrides)
@@ -4698,9 +4699,14 @@ fn page_diagnostics_from_params(
     html.push_str("<h1 data-i18n='diagnostics_title'>SNMP Diagnostics</h1>");
     html.push_str("<div class='settings-section'>");
     html.push_str("<h2 data-i18n='target_device'>Target Device</h2>");
-    html.push_str(
-        "<form method='POST' action='/diagnostics' onsubmit='return startDiagnostics(event)'>",
-    );
+    html.push_str(&format!(
+        "<form method='POST' action='/diagnostics' onsubmit='return startDiagnostics(event)'{}>",
+        if !run_diagnostics && !ip.trim().is_empty() {
+            " data-diagnostics-autostart"
+        } else {
+            ""
+        }
+    ));
     html.push_str("<div class='field-row'>");
     html.push_str("<div class='field-group'>");
     html.push_str("<label for='diag-ip' data-i18n='ip_address'>IP Address</label>");
@@ -6574,6 +6580,29 @@ mod tests {
         assert!(editor.contains("/static/js/snmp-definitions.js"));
         assert!(!editor.contains("/static/js/diagnostics.js"));
         assert!(!editor.contains("id='diag-run-btn'"));
+    }
+
+    #[test]
+    fn diagnostics_deep_link_renders_before_running_probe() {
+        use super::*;
+        let cfg = Arc::new(Mutex::new(AppConfig::default()));
+        let html = page_diagnostics(
+            "/diagnostics?ip=not-an-ip&community=ignored-secret",
+            &cfg,
+            None,
+        );
+        assert!(html.contains("value='not-an-ip'"));
+        assert!(html.contains("data-diagnostics-autostart"));
+        assert!(!html.contains("ignored-secret"));
+        assert!(!html.contains("<p class='diag-error'>"));
+
+        let params = HashMap::from([("ip".to_string(), "not-an-ip".to_string())]);
+        let result = page_diagnostics_from_params(params, &cfg, None, true);
+        assert!(result.contains("<p class='diag-error'>"));
+        assert!(!result.contains("data-diagnostics-autostart"));
+        assert!(
+            !page_diagnostics("/diagnostics", &cfg, None).contains("data-diagnostics-autostart")
+        );
     }
 
     #[test]

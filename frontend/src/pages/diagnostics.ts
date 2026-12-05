@@ -249,6 +249,7 @@ export function startDiagnostics(event: SubmitEvent): boolean {
                 headers: { "Content-Type": "application/x-www-form-urlencoded", ...window.tracepulseRequestHeaders?.() },
                 body: body.toString(),
             });
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
             const html = await response.text();
             window.clearInterval(timer);
             document.open(); document.write(html); document.close();
@@ -267,3 +268,4 @@ window.openActiveDiagnosticWithPortPrompt = openActiveDiagnosticWithPortPrompt;
 window.closeActiveDiagnostic = closeActiveDiagnostic;
 window.copyActiveDiagnostic = copyActiveDiagnostic;
 window.registerDiagnosticExtension = registerDiagnosticExtension;
+document.querySelector<HTMLFormElement>("form[data-diagnostics-autostart]")?.requestSubmit();

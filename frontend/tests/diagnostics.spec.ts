@@ -1,5 +1,38 @@
 import { expect, test } from "@playwright/test";
 
+test("device diagnostics deep link displays the form while the automatic probe runs", async ({ page }) => {
+    let finish: (() => void) | undefined;
+    let posts = 0;
+    let body = "";
+    await page.route("**/diagnostics**", async route => {
+        if (route.request().method() !== "POST") return route.continue();
+        posts++;
+        body = route.request().postData() || "";
+        await new Promise<void>(resolve => { finish = resolve; });
+        await route.fulfill({ contentType: "text/html", body: "<html><body>diagnostics complete</body></html>" });
+    });
+    await page.goto("/diagnostics?ip=192.0.2.1");
+    await expect(page.getByRole("heading", { name: "SNMP Diagnostics", exact: true })).toBeVisible();
+    await expect(page.locator("#diag-ip")).toHaveValue("192.0.2.1");
+    await expect(page.locator("#diag-run-btn")).toBeDisabled();
+    await expect(page.locator("#diag-progress")).toContainText("Diagnosing");
+    await expect.poll(() => typeof finish).toBe("function");
+    expect(posts).toBe(1);
+    expect(new URLSearchParams(body).get("ip")).toBe("192.0.2.1");
+    expect(new URLSearchParams(body).get("community")).toBe("");
+    finish!();
+    await expect(page.locator("body")).toHaveText("diagnostics complete");
+    expect(posts).toBe(1);
+});
+
+test("automatic diagnostics reports HTTP failures and permits retry", async ({ page }) => {
+    await page.route("**/diagnostics", route => route.fulfill({ status: 403, body: "Forbidden" }));
+    await page.goto("/diagnostics?ip=192.0.2.1");
+    await expect(page.locator("#diag-progress")).toContainText("HTTP 403");
+    await expect(page.locator("#diag-run-btn")).toBeEnabled();
+    await expect(page.locator("#diag-ip")).toHaveValue("192.0.2.1");
+});
+
 for (const [language, width] of [["en", 1280], ["ja", 375]] as const) {
     test(`SNMP diagnostics shows elapsed time and stops on completion (${language})`, async ({ page }) => {
         await page.setViewportSize({ width, height: 900 });

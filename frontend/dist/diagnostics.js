@@ -267,6 +267,7 @@ ${JSON.stringify(result.data, null, 2)}`).join("\n\n")}`;
           headers: { "Content-Type": "application/x-www-form-urlencoded", ...window.tracepulseRequestHeaders?.() },
           body: body.toString()
         });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const html = await response.text();
         window.clearInterval(timer);
         document.open();
@@ -286,5 +287,6 @@ ${JSON.stringify(result.data, null, 2)}`).join("\n\n")}`;
   window.closeActiveDiagnostic = closeActiveDiagnostic;
   window.copyActiveDiagnostic = copyActiveDiagnostic;
   window.registerDiagnosticExtension = registerDiagnosticExtension;
+  document.querySelector("form[data-diagnostics-autostart]")?.requestSubmit();
   return __toCommonJS(diagnostics_exports);
 })();
