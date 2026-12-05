@@ -25,7 +25,7 @@ let analyticsTimer: number | null = null;
 let deviceRefreshTimer: number | null = null;
 let ifaceSelected = new Set<string>();
 let lastDeviceDetail: DeviceDetail | null = null;
-const refreshText = initializeRefreshIndicator(document.getElementById("device-refresh"));
+const refreshText = initializeRefreshIndicator(document.getElementById("device-refresh"), { animateSpinnerWithReducedMotion: true });
 let ifaceSelectionReady = false;
 let resizeTimer: number | null = null;
 interface MonitoringHistory { if_series?: InterfaceSeries[]; metrics?: SystemMetric[]; start: string; end: string; error?: string; }
@@ -213,13 +213,32 @@ function renderSnmpProfile(device: DeviceDetail): void {
     const profile = device.snmp_profile;
     const ip = device.ip || window.DEVICE_IP || "";
     const settings = oid ? `/settings/snmp?sys_object_id=${encodeURIComponent(oid)}` : "/settings/snmp";
-    root.innerHTML = `<h2>${ja ? "SNMP監視プロファイル" : "SNMP monitoring profile"}</h2>
-        <p>sysObjectID: <code>${escapeHtml(oid || (ja ? "未取得" : "Not collected"))}</code></p>
-        <p>${profile ? `${ja ? "自動選択" : "Automatically selected"}: <strong>${escapeHtml(profile.name)}</strong> (${escapeHtml(profileSource(profile.source))}; ${escapeHtml(profile.id)})` : (ja ? "識別情報がないため、適用プロファイルを確認できません。" : "Profile selection cannot be confirmed without an identity.")}</p>
-        <p>${ja ? "表示は最後に取得した識別情報に基づきます。項目の取得成功を保証するものではありません。" : "Based on the last collected identity; selection does not guarantee successful readings."}</p>
-        <p>${ja ? "定義の編集・保存はこの機器だけでなく、同じプレフィックスに一致するすべての機器に影響します。" : "Editing and saving a profile affects all devices matching its prefix, not just this device."}</p>
-        <p><a href="${settings}">${ja ? "SNMP定義を確認・カスタマイズ" : "Review and customize SNMP definitions"}</a> · <a href="/diagnostics?ip=${encodeURIComponent(ip)}">${ja ? "SNMP診断を開く" : "Open SNMP diagnostics"}</a></p>
-        ${oid ? "" : `<button type="button" id="device-snmp-probe" ${snmpProbePending ? "disabled" : ""}>${ja ? "sysObjectIDを取得" : "Fetch sysObjectID"}</button><p role="alert" id="device-snmp-probe-error">${escapeHtml(snmpProbeError)}</p>`}`;
+    const scopeOpen = root.querySelector<HTMLDetailsElement>("details")?.open ?? false;
+    const controls = "button, a, summary";
+    const focusedIndex = Array.from(root.querySelectorAll<HTMLElement>(controls)).findIndex(element => element === document.activeElement);
+    root.setAttribute("aria-label", ja ? "SNMPプロファイル" : "SNMP profile");
+    root.innerHTML = `<div class="snmp-profile-bar">
+        <div class="snmp-profile-info">
+            <span class="snmp-profile-label">${ja ? "SNMPプロファイル" : "SNMP Profile"}</span>
+            ${profile ? `<strong>${escapeHtml(profile.name)}</strong><span class="snmp-profile-source">${escapeHtml(profileSource(profile.source))}</span>` : `<span>${ja ? "適用プロファイルを確認できません" : "Profile selection unavailable"}</span>`}
+            <span class="snmp-profile-oid"><span>sysObjectID:</span> <code>${escapeHtml(oid || (ja ? "未取得" : "Not collected"))}</code></span>
+        </div>
+        <div class="snmp-profile-actions">
+            <button type="button" id="device-snmp-probe" ${snmpProbePending ? "disabled" : ""}>${oid ? (ja ? "sysObjectIDを再取得" : "Refetch sysObjectID") : (ja ? "sysObjectIDを取得" : "Fetch sysObjectID")}</button>
+            <a href="${settings}" aria-label="${ja ? "SNMP定義を確認・カスタマイズ" : "Review and customize SNMP definitions"}">${ja ? "SNMP定義" : "SNMP definitions"}</a>
+            <a href="/diagnostics?ip=${encodeURIComponent(ip)}" aria-label="${ja ? "SNMP診断を開く" : "Open SNMP diagnostics"}">${ja ? "SNMP診断" : "SNMP diagnostics"}</a>
+            <details class="snmp-profile-scope"${scopeOpen ? " open" : ""}>
+                <summary>${ja ? "適用仕様・影響範囲" : "Scope &amp; behavior"}</summary>
+                <div class="snmp-profile-scope-content">
+                    ${profile ? `<p>${ja ? "プロファイルID" : "Profile ID"}: <code>${escapeHtml(profile.id)}</code></p>` : ""}
+                    <p>${ja ? "表示は最後に取得した識別情報に基づきます。項目の取得成功を保証するものではありません。" : "Based on the last collected identity; selection does not guarantee successful readings."}</p>
+                    <p>${ja ? "定義の編集・保存はこの機器だけでなく、同じプレフィックスに一致するすべての機器に影響します。" : "Editing and saving a profile affects all devices matching its prefix, not just this device."}</p>
+                </div>
+            </details>
+        </div>
+        ${snmpProbeError ? `<p role="alert" id="device-snmp-probe-error">${ja ? "sysObjectID取得失敗" : "sysObjectID retrieval failed"}: ${escapeHtml(snmpProbeError)}</p>` : ""}
+    </div>`;
+    if (focusedIndex >= 0) root.querySelectorAll<HTMLElement>(controls)[focusedIndex]?.focus({ preventScroll: true });
     const probe = root.querySelector<HTMLButtonElement>("#device-snmp-probe");
     if (probe) probe.onclick = async () => {
         if (snmpProbePending) return;
@@ -1259,7 +1278,10 @@ window.toggleInterfaceSelection = toggleInterfaceSelection;
 window.tracePulseTimeZone = tracePulseTimeZone;
 window.applyPageLanguage = () => {
     initializeHistoryControls();
-    if (lastDeviceDetail) renderHeader(lastDeviceDetail);
+    if (lastDeviceDetail) {
+        renderHeader(lastDeviceDetail);
+        renderSnmpProfile(lastDeviceDetail);
+    }
     updateLastRefreshed();
     refreshTrafficProtocols();
 };

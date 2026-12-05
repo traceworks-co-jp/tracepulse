@@ -4239,7 +4239,7 @@ fn page_device_detail(
          <h1 id='dev-title' style='margin:0'>Loading...</h1>\
          <span id='dev-status' class='status-unknown'>unknown</span>\
          <span id='device-refresh' style='font-size:.8rem;color:#64748b;margin-left:auto'>Device data auto-refresh: 30s • Updated: --:--:--</span>\
-         </div><div id='device-identity'></div><section class='detail-section' id='device-snmp-profile' aria-live='polite'></section>");
+         </div><div id='device-identity'></div><section id='device-snmp-profile' aria-label='SNMP profile' aria-live='polite'></section>");
     let marker = "<button class='btn btn-secondary' onclick=\"openActiveDiagnostic(DEVICE_IP,'ping')\">Ping</button><button class='btn btn-secondary' onclick=\"openActiveDiagnostic(DEVICE_IP,'traceroute')\">Traceroute</button><button class='btn btn-secondary' onclick=\"openActiveDiagnosticWithPortPrompt(DEVICE_IP,'port',80)\">Port Check</button>";
     let extra_buttons = extension.map_or_else(String::new, |provider| {
         provider.device_diagnostics_buttons()
@@ -5173,19 +5173,37 @@ const DIAGNOSTICS_CSS: &str = "<style>
 const DEVICE_DETAIL_CSS: &str = "<style>
   /* このページはテーブル・グラフの情報量が多いため、共通レイアウトより幅広く画面幅に追従させる */
   body[data-title-key='device_title_prefix'] main { max-width: min(1800px, 96vw); width: 100%; }
-  #device-identity { min-height:7rem; }
-  #device-identity-meta { display:flex; flex-wrap:wrap; gap:.5rem; }
-  .device-meta-item { box-sizing:border-box; display:flex; flex:1 1 9rem; min-width:0; flex-direction:column; gap:.15rem; padding:.35rem .65rem; border:1px solid var(--tp-border); border-radius:.5rem; background:var(--tp-raised); }
+  #device-identity { min-height:96px; }
+  #device-identity-meta { display:flex; flex-wrap:wrap; gap:var(--tp-space-2); }
+  .device-meta-item { box-sizing:border-box; display:flex; flex:1 1 9rem; min-width:0; flex-direction:column; gap:0; padding:var(--tp-space-1) var(--tp-space-2); border:1px solid var(--tp-border); border-radius:.5rem; background:var(--tp-raised); }
   .device-meta-label { color:var(--tp-muted); font-size:.78rem; }
   .device-meta-value { color:var(--tp-text); font-weight:600; overflow-wrap:anywhere; }
   .device-meta-value.is-unset { color:var(--tp-muted); }
   .device-meta-ip { flex:0 1 auto; max-width:100%; }
   .device-meta-ip-scroll { max-width:100%; overflow-x:auto; }
-  .device-meta-ip-value { display:inline-block; flex-shrink:0; white-space:nowrap; font-family:monospace; font-weight:600; color:var(--tp-text); }
-  .device-identity-actions { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; margin-top:.4rem; }
+  .device-meta-ip-value { display:inline-block; flex-shrink:0; white-space:nowrap; font-family:Consolas,monospace; letter-spacing:normal; font-weight:600; color:var(--tp-text); }
+  .device-identity-actions { display:flex; flex-wrap:wrap; align-items:center; gap:var(--tp-space-2); margin-top:var(--tp-space-1); }
   .device-identity-actions .device-tags { margin-top:0; }
   .device-identity-actions .device-tags:empty { display:none; }
-  @media(max-width:600px) { #device-identity { min-height:11rem; } }
+  @media(max-width:600px) { #device-identity { min-height:160px; } }
+  #device-snmp-profile { min-height:34px; margin:var(--tp-space-2) 0 var(--tp-space-4); font-size:var(--tp-text-sm); }
+  .snmp-profile-bar, .snmp-profile-info, .snmp-profile-actions { display:flex; align-items:center; flex-wrap:wrap; gap:var(--tp-space-1) var(--tp-space-2); min-width:0; }
+  .snmp-profile-bar { padding:var(--tp-space-1) var(--tp-space-2); border:1px solid var(--tp-border); border-radius:4px; background:var(--tp-raised); color:var(--tp-text); }
+  .snmp-profile-info { flex:1 1 auto; overflow-wrap:anywhere; }
+  .snmp-profile-label { color:var(--tp-muted); font-weight:600; }
+  .snmp-profile-source { padding:0 var(--tp-space-1); border:1px solid var(--tp-border); border-radius:4px; color:var(--tp-text); }
+  .snmp-profile-oid code, .snmp-profile-scope code { font-family:Consolas,monospace; letter-spacing:normal; overflow-wrap:anywhere; }
+  .snmp-profile-actions { margin-left:auto; }
+  .snmp-profile-actions a, .snmp-profile-actions button, .snmp-profile-actions summary { color:var(--tp-text); font:inherit; text-decoration:underline; text-underline-offset:2px; cursor:pointer; }
+  #device-snmp-profile .snmp-profile-actions a { color:var(--tp-text); }
+  .snmp-profile-actions button { padding:0; border:0; background:none; }
+  .snmp-profile-actions button:disabled { opacity:.6; cursor:wait; }
+  .snmp-profile-actions :is(a,button,summary):focus-visible { outline:2px solid var(--tp-accent); outline-offset:2px; }
+  .snmp-profile-scope { max-width:100%; }
+  .snmp-profile-scope-content { max-width:28rem; padding-top:var(--tp-space-1); color:var(--tp-text); overflow-wrap:anywhere; }
+  .snmp-profile-scope-content p + p { margin-top:var(--tp-space-1); }
+  #device-snmp-probe-error { flex-basis:100%; color:var(--tp-text); overflow-wrap:anywhere; }
+  @media(max-width:600px) { #device-snmp-profile { min-height:108px; } }
   .loading-skeleton { display:block; height:.85rem; border-radius:.3rem; background:var(--tp-border,#334155); animation:skeleton-pulse 1.6s ease-in-out infinite; }
   .table-skeleton { width:80%; }
   .chart-wrap.is-loading { position:relative; }

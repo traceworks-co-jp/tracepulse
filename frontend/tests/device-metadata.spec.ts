@@ -19,7 +19,7 @@ test("device SNMP profile links and explicit identity retry", async ({ page, req
     } }));
     await page.route("**/api/snmp/probe-sysobjectid", route => {
         attempts++;
-        if (attempts === 1) return route.fulfill({ status: 400, json: { ok: false, error: "SNMP probe failed" } });
+        if (attempts === 1 || attempts === 3) return route.fulfill({ status: 400, json: { ok: false, error: "SNMP probe failed" } });
         identified = true;
         return route.fulfill({ json: { ok: true, data: { sys_object_id: "1.3.6.1.4.1.1182.2" } } });
     });
@@ -34,11 +34,98 @@ test("device SNMP profile links and explicit identity retry", async ({ page, req
         await expect(profile).toContainText("Built-in preset");
         await expect(profile.getByRole("link", { name: "Review and customize SNMP definitions" })).toHaveAttribute("href", "/settings/snmp?sys_object_id=1.3.6.1.4.1.1182.2");
         await expect(profile.getByRole("link", { name: "Open SNMP diagnostics" })).toHaveAttribute("href", `/diagnostics?ip=${ip}`);
+        const scope = profile.locator("details");
+        await expect(scope).not.toHaveAttribute("open");
+        await expect(profile.getByText("Based on the last collected identity", { exact: false })).toBeHidden();
+        await profile.locator("summary").focus();
+        await page.keyboard.press("Enter");
+        await expect(scope).toHaveAttribute("open");
+        await expect(profile.getByText("Based on the last collected identity", { exact: false })).toBeVisible();
+        await expect(scope).toContainText("Based on the last collected identity");
+        await expect(scope).toContainText("Editing and saving a profile affects");
+        await expect(scope).toContainText("1.3.6.1.4.1.1182");
+        await page.evaluate(() => { if (window.LAST_DEVICE_DETAIL) window.renderDetail?.(window.LAST_DEVICE_DETAIL); });
+        await expect(profile.locator("summary")).toBeFocused();
+        await expect(profile.locator("details")).toHaveAttribute("open");
+        await profile.getByRole("button", { name: "Refetch sysObjectID" }).click();
+        await expect.poll(() => attempts).toBe(3);
+        await expect(profile.getByRole("alert")).toContainText("SNMP probe failed");
+        await expect(profile.locator(".snmp-profile-oid code")).toHaveText("1.3.6.1.4.1.1182.2");
+        await expect(profile.locator("details")).toHaveAttribute("open");
         await page.evaluate(() => window.setLanguage?.("ja"));
         await expect(profile).toContainText("同梱プリセット");
+        await expect(profile.locator("details")).toHaveAttribute("open");
+        await expect(profile.locator("summary")).toHaveText("適用仕様・影響範囲");
     } finally {
         await request.delete(`/api/device/${ip}`);
     }
+});
+
+test("device SNMP profile bar is compact, readable and responsive", async ({ page, request }) => {
+    const ip = "192.0.2.241";
+    const oid = "1.3.6.1.4.1.9.1.1208";
+    const device = {
+        ip, name: "profile-test", status: "online", sys_object_id: oid,
+        snmp_profile: { id: "1.3.6.1.4.1.9", name: "Cisco Network Device", source: "bundled", candidates: [], generation: 1 },
+        interfaces: Array.from({ length: 10 }, (_, index) => ({ if_index: index + 1, if_name: `Gi0/${index + 1}`, link_status: "up" })),
+        metrics: [], alerts: [], spikes: [],
+    };
+    expect((await request.post("/api/discovery/register", { data: [{ ip, name: device.name, community: "public" }] })).ok()).toBeTruthy();
+    try {
+        await page.route("**/api/settings", route => route.fulfill({ json: { polling: { interval_seconds: 600 } } }));
+        await page.route(`**/api/device/${ip}/history?*`, route => route.fulfill({ json: { start: "2026-01-01T00:00:00Z", end: "2026-01-02T00:00:00Z", if_series: [], metrics: [] } }));
+        await page.route(`**/api/device/${ip}`, route => route.fulfill({ json: device }));
+        await page.goto(`/device/${ip}`);
+        const profile = page.locator("#device-snmp-profile");
+        await expect(profile.locator(".snmp-profile-oid code")).toHaveText(oid);
+        await expect(page.locator(".device-meta-ip-value")).toHaveText(ip);
+        for (const [width, height, minimumRows] of [[1440, 900, 5], [1920, 1080, 8]] as const) {
+            await page.setViewportSize({ width, height });
+            for (const theme of ["dark", "light"]) {
+                await page.locator("#theme-select").selectOption(theme);
+                const metrics = await profile.evaluate(element => {
+                    const bar = element.querySelector<HTMLElement>(".snmp-profile-bar")!;
+                    const info = element.querySelector<HTMLElement>(".snmp-profile-info")!.getBoundingClientRect();
+                    const actions = element.querySelector<HTMLElement>(".snmp-profile-actions")!.getBoundingClientRect();
+                    const table = document.querySelector<HTMLElement>(".interface-table-scroll")!.getBoundingClientRect();
+                    const rows = [...document.querySelectorAll("#if-tbody tr")].map(row => row.getBoundingClientRect());
+                    const rgb = (color: string) => color.match(/\d+/g)!.slice(0, 3).map(Number);
+                    const luminance = (color: number[]) => color.map(value => {
+                        const c = value / 255;
+                        return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+                    }).reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
+                    const background = luminance(rgb(getComputedStyle(bar).backgroundColor));
+                    const contrast = [...bar.querySelectorAll(".snmp-profile-label, strong, .snmp-profile-source, .snmp-profile-oid, button, a, summary")].map(item => {
+                        const foreground = luminance(rgb(getComputedStyle(item).color));
+                        return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
+                    });
+                    return {
+                        height: element.getBoundingClientRect().height,
+                        infoTop: info.top, actionsTop: actions.top,
+                        visibleRows: rows.filter(row => row.top >= table.top && row.bottom <= table.bottom && row.bottom <= innerHeight).length,
+                        contrast,
+                    };
+                });
+                expect(metrics.height).toBeLessThanOrEqual(52);
+                expect(Math.abs(metrics.infoTop - metrics.actionsTop)).toBeLessThan(4);
+                expect(metrics.visibleRows).toBeGreaterThanOrEqual(minimumRows);
+                for (const ratio of metrics.contrast) expect(ratio, `${theme} profile contrast`).toBeGreaterThanOrEqual(4.5);
+            }
+        }
+        for (const selector of [".snmp-profile-oid code", ".device-meta-ip-value"]) {
+            const style = await page.locator(selector).evaluate(element => ({ font: getComputedStyle(element).fontFamily, spacing: getComputedStyle(element).letterSpacing }));
+            expect(style.font).toContain("monospace");
+            expect(style.spacing).toBe("normal");
+        }
+        await page.setViewportSize({ width: 320, height: 900 });
+        await page.evaluate(value => window.renderDetail?.(value), {
+            ...device, name: "very-long-hostname-".repeat(8), sys_object_id: `1.3.6.${"1234567890.".repeat(15)}1`,
+            snmp_profile: { ...device.snmp_profile, name: "Long profile name ".repeat(10) },
+        });
+        expect(await profile.evaluate(element => element.scrollWidth <= element.clientWidth)).toBeTruthy();
+        await expect(profile.getByRole("link", { name: "Review and customize SNMP definitions" })).toBeVisible();
+        await expect(profile.getByRole("button", { name: "Refetch sysObjectID" })).toBeVisible();
+    } finally { await request.delete(`/api/device/${ip}`); }
 });
 
 test("Japanese bulk naming previews numeric IP order and persists through reload", async ({ page, request }) => {

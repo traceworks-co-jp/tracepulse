@@ -370,37 +370,48 @@ for (const [width, theme, language] of [[1280, "light", "en"], [375, "dark", "ja
     });
 }
 
-test("device auto-refresh spinner keeps moving when CSS animation stalls", async ({ page, request }) => {
+test("device auto-refresh spinner moves with reduced motion and when CSS animation stalls", async ({ page, request }) => {
     const ip = "192.0.2.244";
     await request.post("/api/discovery/register", { data: [{ ip, name: "refresh-motion", community: "public" }] });
     try {
-        await page.emulateMedia({ reducedMotion: "no-preference" });
+        await page.emulateMedia({ reducedMotion: "reduce" });
         await page.addInitScript(() => localStorage.setItem("tracepulse-onboarding-v1", "done"));
         await page.route("**/api/settings", route => route.fulfill({ json: { polling: { interval_seconds: 5 } } }));
         await page.route(`**/api/device/${ip}/history?*`, route => route.fulfill({ json: { start: "2026-01-01T00:00:00Z", end: "2026-01-02T00:00:00Z", if_series: [], metrics: [] } }));
         let requests = 0;
+        let finishInitial: (() => void) | undefined;
         let finish: (() => void) | undefined;
         await page.route(`**/api/device/${ip}`, async route => {
-            if (++requests > 1) await new Promise<void>(resolve => { finish = resolve; });
+            if (++requests === 1) await new Promise<void>(resolve => { finishInitial = resolve; });
+            else await new Promise<void>(resolve => { finish = resolve; });
             await route.fulfill({ json: { ip, name: "refresh-motion", status: "online", interfaces: [], metrics: [], alerts: [], spikes: [] } });
         });
         await page.goto(`/device/${ip}`);
-        await expect(page.locator("#dev-title")).toHaveText("refresh-motion");
-        await expect.poll(() => typeof finish, { timeout: 8000 }).toBe("function");
         const progress = page.locator("#device-refresh .refresh-status");
         const spinner = progress.locator(".refresh-spinner");
         await expect(spinner).toBeVisible();
+        await expect(spinner).toHaveCSS("animation-name", "refresh-spin");
+        const initialLoadTransform = await spinner.evaluate(element => getComputedStyle(element).transform);
+        await expect.poll(() => spinner.evaluate(element => getComputedStyle(element).transform)).not.toBe(initialLoadTransform);
+        await expect.poll(() => typeof finishInitial).toBe("function");
+        finishInitial!();
+        await expect(page.locator("#dev-title")).toHaveText("refresh-motion");
+        await expect.poll(() => typeof finish, { timeout: 8000 }).toBe("function");
+        await expect(spinner).toBeVisible();
+        await expect(spinner).toHaveCSS("animation-name", "refresh-spin");
         const initialTransform = await spinner.evaluate(element => getComputedStyle(element).transform);
         await expect.poll(() => spinner.evaluate(element => getComputedStyle(element).transform)).not.toBe(initialTransform);
+        await page.emulateMedia({ reducedMotion: "no-preference" });
+        await expect(spinner).toHaveCSS("animation-name", "refresh-spin");
+        await page.emulateMedia({ reducedMotion: "reduce" });
+        await expect(spinner).toHaveCSS("animation-name", "refresh-spin");
+        const reducedTransform = await spinner.evaluate(element => getComputedStyle(element).transform);
+        await expect.poll(() => spinner.evaluate(element => getComputedStyle(element).transform)).not.toBe(reducedTransform);
+        expect(await page.locator(".refresh-top").evaluate(element => getComputedStyle(element, "::before").animationName)).toBe("none");
         await page.addStyleTag({ content: ".refresh-spinner { animation-play-state: paused !important; }" });
         await expect.poll(() => spinner.evaluate(element => (element as HTMLElement).style.transform)).not.toBe("");
         const fallbackTransform = await spinner.evaluate(element => (element as HTMLElement).style.transform);
         await expect.poll(() => spinner.evaluate(element => (element as HTMLElement).style.transform)).not.toBe(fallbackTransform);
-        await page.emulateMedia({ reducedMotion: "reduce" });
-        await expect.poll(() => spinner.evaluate(element => (element as HTMLElement).style.transform)).toBe("");
-        await expect(spinner).toHaveCSS("animation-name", "none");
-        await page.emulateMedia({ reducedMotion: "no-preference" });
-        await expect.poll(() => spinner.evaluate(element => (element as HTMLElement).style.transform)).not.toBe("");
         const spinnerElement = (await spinner.elementHandle())!;
         finish!();
         await expect(progress).toBeHidden();

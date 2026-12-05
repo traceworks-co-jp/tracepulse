@@ -1347,14 +1347,15 @@ var TracePulseDashboard = (() => {
   var status = null;
   var stopSpinnerMotion = () => {
   };
-  function startSpinnerMotionFallback(spinner) {
+  var animateSpinnerWithReducedMotion = false;
+  function startSpinnerMotionFallback(spinner, animateWithReducedMotion) {
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
     let lastTransform = null;
     let nextSample = 0;
     let unchanged = 0;
     let fallback = false;
     const timer = window.setInterval(() => {
-      if (reducedMotion.matches || document.hidden) {
+      if (!animateWithReducedMotion && reducedMotion.matches || document.hidden) {
         spinner.style.removeProperty("transform");
         lastTransform = null;
         unchanged = 0;
@@ -1376,8 +1377,9 @@ var TracePulseDashboard = (() => {
       spinner.style.removeProperty("transform");
     };
   }
-  function initializeRefreshIndicator(anchor) {
+  function initializeRefreshIndicator(anchor, options = {}) {
     if (!anchor) return null;
+    animateSpinnerWithReducedMotion = options.animateSpinnerWithReducedMotion === true;
     if (!document.getElementById("refresh-indicator-styles")) {
       const style = document.createElement("style");
       style.id = "refresh-indicator-styles";
@@ -1393,7 +1395,7 @@ var TracePulseDashboard = (() => {
             .refresh-top.fade{opacity:0}
             @keyframes refresh-spin{to{transform:rotate(360deg)}}
             @keyframes refresh-slide{from{transform:translateX(-20%) scaleX(.3)}to{transform:translateX(60%) scaleX(.4)}}
-            @media(prefers-reduced-motion:reduce){.refresh-spinner,.refresh-top::before{animation:none}.refresh-top,.refresh-top.complete::before{transition:none}}
+            @media(prefers-reduced-motion:reduce){.refresh-anchor:not(.refresh-spinner-always-animate) .refresh-spinner,.refresh-top::before{animation:none}.refresh-top,.refresh-top.complete::before{transition:none}}
         `;
       document.head.append(style);
     }
@@ -1404,6 +1406,7 @@ var TracePulseDashboard = (() => {
     status.setAttribute("role", "status");
     status.setAttribute("aria-live", "polite");
     anchor.classList.add("refresh-anchor");
+    anchor.classList.toggle("refresh-spinner-always-animate", animateSpinnerWithReducedMotion);
     anchor.replaceChildren(status, text3);
     const updateLanguage = () => {
       if (active && status) status.lastChild.textContent = document.documentElement.lang === "ja" ? "\u66F4\u65B0\u4E2D\u2026" : "Updating\u2026";
@@ -1426,7 +1429,7 @@ var TracePulseDashboard = (() => {
         spinner.setAttribute("aria-hidden", "true");
         status.replaceChildren(spinner, document.createTextNode(document.documentElement.lang === "ja" ? "\u66F4\u65B0\u4E2D\u2026" : "Updating\u2026"));
         status.classList.add("active");
-        stopSpinnerMotion = startSpinnerMotionFallback(spinner);
+        stopSpinnerMotion = startSpinnerMotionFallback(spinner, animateSpinnerWithReducedMotion);
       }
     }
     let stopped = false;

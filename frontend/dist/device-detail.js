@@ -502,14 +502,15 @@ var TracePulseDeviceDetail = (() => {
   var status = null;
   var stopSpinnerMotion = () => {
   };
-  function startSpinnerMotionFallback(spinner) {
+  var animateSpinnerWithReducedMotion = false;
+  function startSpinnerMotionFallback(spinner, animateWithReducedMotion) {
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
     let lastTransform = null;
     let nextSample = 0;
     let unchanged = 0;
     let fallback = false;
     const timer = window.setInterval(() => {
-      if (reducedMotion.matches || document.hidden) {
+      if (!animateWithReducedMotion && reducedMotion.matches || document.hidden) {
         spinner.style.removeProperty("transform");
         lastTransform = null;
         unchanged = 0;
@@ -531,8 +532,9 @@ var TracePulseDeviceDetail = (() => {
       spinner.style.removeProperty("transform");
     };
   }
-  function initializeRefreshIndicator(anchor) {
+  function initializeRefreshIndicator(anchor, options = {}) {
     if (!anchor) return null;
+    animateSpinnerWithReducedMotion = options.animateSpinnerWithReducedMotion === true;
     if (!document.getElementById("refresh-indicator-styles")) {
       const style = document.createElement("style");
       style.id = "refresh-indicator-styles";
@@ -548,7 +550,7 @@ var TracePulseDeviceDetail = (() => {
             .refresh-top.fade{opacity:0}
             @keyframes refresh-spin{to{transform:rotate(360deg)}}
             @keyframes refresh-slide{from{transform:translateX(-20%) scaleX(.3)}to{transform:translateX(60%) scaleX(.4)}}
-            @media(prefers-reduced-motion:reduce){.refresh-spinner,.refresh-top::before{animation:none}.refresh-top,.refresh-top.complete::before{transition:none}}
+            @media(prefers-reduced-motion:reduce){.refresh-anchor:not(.refresh-spinner-always-animate) .refresh-spinner,.refresh-top::before{animation:none}.refresh-top,.refresh-top.complete::before{transition:none}}
         `;
       document.head.append(style);
     }
@@ -559,6 +561,7 @@ var TracePulseDeviceDetail = (() => {
     status.setAttribute("role", "status");
     status.setAttribute("aria-live", "polite");
     anchor.classList.add("refresh-anchor");
+    anchor.classList.toggle("refresh-spinner-always-animate", animateSpinnerWithReducedMotion);
     anchor.replaceChildren(status, text2);
     const updateLanguage = () => {
       if (active && status) status.lastChild.textContent = document.documentElement.lang === "ja" ? "\u66F4\u65B0\u4E2D\u2026" : "Updating\u2026";
@@ -581,7 +584,7 @@ var TracePulseDeviceDetail = (() => {
         spinner.setAttribute("aria-hidden", "true");
         status.replaceChildren(spinner, document.createTextNode(document.documentElement.lang === "ja" ? "\u66F4\u65B0\u4E2D\u2026" : "Updating\u2026"));
         status.classList.add("active");
-        stopSpinnerMotion = startSpinnerMotionFallback(spinner);
+        stopSpinnerMotion = startSpinnerMotionFallback(spinner, animateSpinnerWithReducedMotion);
       }
     }
     let stopped = false;
@@ -696,7 +699,7 @@ var TracePulseDeviceDetail = (() => {
   var deviceRefreshTimer = null;
   var ifaceSelected = /* @__PURE__ */ new Set();
   var lastDeviceDetail = null;
-  var refreshText = initializeRefreshIndicator(document.getElementById("device-refresh"));
+  var refreshText = initializeRefreshIndicator(document.getElementById("device-refresh"), { animateSpinnerWithReducedMotion: true });
   var ifaceSelectionReady = false;
   var resizeTimer = null;
   var monitoringHistory = null;
@@ -849,13 +852,32 @@ var TracePulseDeviceDetail = (() => {
     const profile = device.snmp_profile;
     const ip = device.ip || window.DEVICE_IP || "";
     const settings = oid ? `/settings/snmp?sys_object_id=${encodeURIComponent(oid)}` : "/settings/snmp";
-    root.innerHTML = `<h2>${ja ? "SNMP\u76E3\u8996\u30D7\u30ED\u30D5\u30A1\u30A4\u30EB" : "SNMP monitoring profile"}</h2>
-        <p>sysObjectID: <code>${esc(oid || (ja ? "\u672A\u53D6\u5F97" : "Not collected"))}</code></p>
-        <p>${profile ? `${ja ? "\u81EA\u52D5\u9078\u629E" : "Automatically selected"}: <strong>${esc(profile.name)}</strong> (${esc(profileSource(profile.source))}; ${esc(profile.id)})` : ja ? "\u8B58\u5225\u60C5\u5831\u304C\u306A\u3044\u305F\u3081\u3001\u9069\u7528\u30D7\u30ED\u30D5\u30A1\u30A4\u30EB\u3092\u78BA\u8A8D\u3067\u304D\u307E\u305B\u3093\u3002" : "Profile selection cannot be confirmed without an identity."}</p>
-        <p>${ja ? "\u8868\u793A\u306F\u6700\u5F8C\u306B\u53D6\u5F97\u3057\u305F\u8B58\u5225\u60C5\u5831\u306B\u57FA\u3065\u304D\u307E\u3059\u3002\u9805\u76EE\u306E\u53D6\u5F97\u6210\u529F\u3092\u4FDD\u8A3C\u3059\u308B\u3082\u306E\u3067\u306F\u3042\u308A\u307E\u305B\u3093\u3002" : "Based on the last collected identity; selection does not guarantee successful readings."}</p>
-        <p>${ja ? "\u5B9A\u7FA9\u306E\u7DE8\u96C6\u30FB\u4FDD\u5B58\u306F\u3053\u306E\u6A5F\u5668\u3060\u3051\u3067\u306A\u304F\u3001\u540C\u3058\u30D7\u30EC\u30D5\u30A3\u30C3\u30AF\u30B9\u306B\u4E00\u81F4\u3059\u308B\u3059\u3079\u3066\u306E\u6A5F\u5668\u306B\u5F71\u97FF\u3057\u307E\u3059\u3002" : "Editing and saving a profile affects all devices matching its prefix, not just this device."}</p>
-        <p><a href="${settings}">${ja ? "SNMP\u5B9A\u7FA9\u3092\u78BA\u8A8D\u30FB\u30AB\u30B9\u30BF\u30DE\u30A4\u30BA" : "Review and customize SNMP definitions"}</a> \xB7 <a href="/diagnostics?ip=${encodeURIComponent(ip)}">${ja ? "SNMP\u8A3A\u65AD\u3092\u958B\u304F" : "Open SNMP diagnostics"}</a></p>
-        ${oid ? "" : `<button type="button" id="device-snmp-probe" ${snmpProbePending ? "disabled" : ""}>${ja ? "sysObjectID\u3092\u53D6\u5F97" : "Fetch sysObjectID"}</button><p role="alert" id="device-snmp-probe-error">${esc(snmpProbeError)}</p>`}`;
+    const scopeOpen = root.querySelector("details")?.open ?? false;
+    const controls = "button, a, summary";
+    const focusedIndex = Array.from(root.querySelectorAll(controls)).findIndex((element) => element === document.activeElement);
+    root.setAttribute("aria-label", ja ? "SNMP\u30D7\u30ED\u30D5\u30A1\u30A4\u30EB" : "SNMP profile");
+    root.innerHTML = `<div class="snmp-profile-bar">
+        <div class="snmp-profile-info">
+            <span class="snmp-profile-label">${ja ? "SNMP\u30D7\u30ED\u30D5\u30A1\u30A4\u30EB" : "SNMP Profile"}</span>
+            ${profile ? `<strong>${esc(profile.name)}</strong><span class="snmp-profile-source">${esc(profileSource(profile.source))}</span>` : `<span>${ja ? "\u9069\u7528\u30D7\u30ED\u30D5\u30A1\u30A4\u30EB\u3092\u78BA\u8A8D\u3067\u304D\u307E\u305B\u3093" : "Profile selection unavailable"}</span>`}
+            <span class="snmp-profile-oid"><span>sysObjectID:</span> <code>${esc(oid || (ja ? "\u672A\u53D6\u5F97" : "Not collected"))}</code></span>
+        </div>
+        <div class="snmp-profile-actions">
+            <button type="button" id="device-snmp-probe" ${snmpProbePending ? "disabled" : ""}>${oid ? ja ? "sysObjectID\u3092\u518D\u53D6\u5F97" : "Refetch sysObjectID" : ja ? "sysObjectID\u3092\u53D6\u5F97" : "Fetch sysObjectID"}</button>
+            <a href="${settings}" aria-label="${ja ? "SNMP\u5B9A\u7FA9\u3092\u78BA\u8A8D\u30FB\u30AB\u30B9\u30BF\u30DE\u30A4\u30BA" : "Review and customize SNMP definitions"}">${ja ? "SNMP\u5B9A\u7FA9" : "SNMP definitions"}</a>
+            <a href="/diagnostics?ip=${encodeURIComponent(ip)}" aria-label="${ja ? "SNMP\u8A3A\u65AD\u3092\u958B\u304F" : "Open SNMP diagnostics"}">${ja ? "SNMP\u8A3A\u65AD" : "SNMP diagnostics"}</a>
+            <details class="snmp-profile-scope"${scopeOpen ? " open" : ""}>
+                <summary>${ja ? "\u9069\u7528\u4ED5\u69D8\u30FB\u5F71\u97FF\u7BC4\u56F2" : "Scope &amp; behavior"}</summary>
+                <div class="snmp-profile-scope-content">
+                    ${profile ? `<p>${ja ? "\u30D7\u30ED\u30D5\u30A1\u30A4\u30EBID" : "Profile ID"}: <code>${esc(profile.id)}</code></p>` : ""}
+                    <p>${ja ? "\u8868\u793A\u306F\u6700\u5F8C\u306B\u53D6\u5F97\u3057\u305F\u8B58\u5225\u60C5\u5831\u306B\u57FA\u3065\u304D\u307E\u3059\u3002\u9805\u76EE\u306E\u53D6\u5F97\u6210\u529F\u3092\u4FDD\u8A3C\u3059\u308B\u3082\u306E\u3067\u306F\u3042\u308A\u307E\u305B\u3093\u3002" : "Based on the last collected identity; selection does not guarantee successful readings."}</p>
+                    <p>${ja ? "\u5B9A\u7FA9\u306E\u7DE8\u96C6\u30FB\u4FDD\u5B58\u306F\u3053\u306E\u6A5F\u5668\u3060\u3051\u3067\u306A\u304F\u3001\u540C\u3058\u30D7\u30EC\u30D5\u30A3\u30C3\u30AF\u30B9\u306B\u4E00\u81F4\u3059\u308B\u3059\u3079\u3066\u306E\u6A5F\u5668\u306B\u5F71\u97FF\u3057\u307E\u3059\u3002" : "Editing and saving a profile affects all devices matching its prefix, not just this device."}</p>
+                </div>
+            </details>
+        </div>
+        ${snmpProbeError ? `<p role="alert" id="device-snmp-probe-error">${ja ? "sysObjectID\u53D6\u5F97\u5931\u6557" : "sysObjectID retrieval failed"}: ${esc(snmpProbeError)}</p>` : ""}
+    </div>`;
+    if (focusedIndex >= 0) root.querySelectorAll(controls)[focusedIndex]?.focus({ preventScroll: true });
     const probe = root.querySelector("#device-snmp-probe");
     if (probe) probe.onclick = async () => {
       if (snmpProbePending) return;
@@ -1623,7 +1645,10 @@ var TracePulseDeviceDetail = (() => {
   window.tracePulseTimeZone = tracePulseTimeZone;
   window.applyPageLanguage = () => {
     initializeHistoryControls();
-    if (lastDeviceDetail) renderHeader(lastDeviceDetail);
+    if (lastDeviceDetail) {
+      renderHeader(lastDeviceDetail);
+      renderSnmpProfile(lastDeviceDetail);
+    }
     updateLastRefreshed();
     refreshTrafficProtocols();
   };

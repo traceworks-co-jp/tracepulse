@@ -443,7 +443,7 @@ test("sensor, DOM and common OID modal additions preserve unrelated profile defi
     }
 });
 
-test("definition source is a readable localized metadata row across profiles and themes", async ({ page, request }) => {
+test("definition source is a readable localized metadata row across profiles and themes", async ({ page, request }, testInfo) => {
     const response = await (await request.get("/api/snmp/definitions")).json();
     response.data.definitions.profiles = {};
     const sources = [
@@ -471,7 +471,7 @@ test("definition source is a readable localized metadata row across profiles and
                 await expect(sourceInfo.locator("dd").first()).toHaveText(label);
                 await expect(sourceInfo.locator("dd").first()).toHaveCSS("font-weight", "600");
                 expect(await sourceInfo.evaluate(element => element.scrollWidth <= element.clientWidth)).toBeTruthy();
-                if (id === "generic") await sourceInfo.screenshot({ path: `test-results/template-source-${width}-${theme}.png` });
+                if (id === "generic") await sourceInfo.screenshot({ path: testInfo.outputPath(`template-source-${width}-${theme}.png`) });
             }
         }
     }

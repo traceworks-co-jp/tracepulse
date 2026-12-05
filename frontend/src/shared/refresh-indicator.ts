@@ -4,15 +4,16 @@ let finishTimer: number | undefined;
 let removeTimer: number | undefined;
 let status: HTMLElement | null = null;
 let stopSpinnerMotion = (): void => { };
+let animateSpinnerWithReducedMotion = false;
 
-function startSpinnerMotionFallback(spinner: HTMLElement): () => void {
+function startSpinnerMotionFallback(spinner: HTMLElement, animateWithReducedMotion: boolean): () => void {
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
     let lastTransform: string | null = null;
     let nextSample = 0;
     let unchanged = 0;
     let fallback = false;
     const timer = window.setInterval(() => {
-        if (reducedMotion.matches || document.hidden) {
+        if ((!animateWithReducedMotion && reducedMotion.matches) || document.hidden) {
             spinner.style.removeProperty("transform");
             lastTransform = null;
             unchanged = 0;
@@ -35,8 +36,9 @@ function startSpinnerMotionFallback(spinner: HTMLElement): () => void {
     };
 }
 
-export function initializeRefreshIndicator(anchor: HTMLElement | null): HTMLElement | null {
+export function initializeRefreshIndicator(anchor: HTMLElement | null, options: { animateSpinnerWithReducedMotion?: boolean } = {}): HTMLElement | null {
     if (!anchor) return null;
+    animateSpinnerWithReducedMotion = options.animateSpinnerWithReducedMotion === true;
     if (!document.getElementById("refresh-indicator-styles")) {
         const style = document.createElement("style");
         style.id = "refresh-indicator-styles";
@@ -52,7 +54,7 @@ export function initializeRefreshIndicator(anchor: HTMLElement | null): HTMLElem
             .refresh-top.fade{opacity:0}
             @keyframes refresh-spin{to{transform:rotate(360deg)}}
             @keyframes refresh-slide{from{transform:translateX(-20%) scaleX(.3)}to{transform:translateX(60%) scaleX(.4)}}
-            @media(prefers-reduced-motion:reduce){.refresh-spinner,.refresh-top::before{animation:none}.refresh-top,.refresh-top.complete::before{transition:none}}
+            @media(prefers-reduced-motion:reduce){.refresh-anchor:not(.refresh-spinner-always-animate) .refresh-spinner,.refresh-top::before{animation:none}.refresh-top,.refresh-top.complete::before{transition:none}}
         `;
         document.head.append(style);
     }
@@ -63,6 +65,7 @@ export function initializeRefreshIndicator(anchor: HTMLElement | null): HTMLElem
     status.setAttribute("role", "status");
     status.setAttribute("aria-live", "polite");
     anchor.classList.add("refresh-anchor");
+    anchor.classList.toggle("refresh-spinner-always-animate", animateSpinnerWithReducedMotion);
     anchor.replaceChildren(status, text);
     const updateLanguage = (): void => {
         if (active && status) status.lastChild!.textContent = document.documentElement.lang === "ja" ? "更新中…" : "Updating…";
@@ -86,7 +89,7 @@ export function showRefreshIndicator(): () => void {
             spinner.setAttribute("aria-hidden", "true");
             status.replaceChildren(spinner, document.createTextNode(document.documentElement.lang === "ja" ? "更新中…" : "Updating…"));
             status.classList.add("active");
-            stopSpinnerMotion = startSpinnerMotionFallback(spinner);
+            stopSpinnerMotion = startSpinnerMotionFallback(spinner, animateSpinnerWithReducedMotion);
         }
     }
     let stopped = false;
