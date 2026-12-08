@@ -55,6 +55,13 @@ pub fn initialize_database(path: &Path) -> Result<Connection, AppError> {
             sys_object_id TEXT NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS device_poll_diagnostics (
+            device_id INTEGER PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+            error_kind TEXT CHECK(error_kind IS NULL OR error_kind IN
+                ('timeout', 'unreachable', 'auth_error', 'configuration_error', 'v3_discovery_or_auth', 'unknown')),
+            polled_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
         CREATE TABLE IF NOT EXISTS interface_samples (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             device_id INTEGER NOT NULL,

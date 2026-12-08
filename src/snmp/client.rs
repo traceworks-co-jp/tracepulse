@@ -19,6 +19,75 @@ pub(super) const DEFAULT_SNMP_PORT: u16 = 161;
 /// `walk_oid` の既定取得上限。
 pub const DEFAULT_WALK_MAX_VARBINDS: usize = 1024;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PollFailureKind {
+    Timeout,
+    Unreachable,
+    AuthError,
+    ConfigurationError,
+    V3DiscoveryOrAuth,
+    Unknown,
+}
+
+impl PollFailureKind {
+    pub fn classify(error: &AppError) -> Self {
+        let text = error.to_string().to_ascii_lowercase();
+        if text.contains("engine discovery or authentication failed") {
+            Self::V3DiscoveryOrAuth
+        } else if [
+            "timed out",
+            "timedout",
+            "timeout",
+            "wouldblock",
+            "10060",
+            "10035",
+        ]
+        .iter()
+        .any(|needle| text.contains(needle))
+        {
+            Self::Timeout
+        } else if [
+            "networkunreachable",
+            "hostunreachable",
+            "connectionrefused",
+            "network is unreachable",
+            "no route to host",
+            "connection refused",
+        ]
+        .iter()
+        .any(|needle| text.contains(needle))
+        {
+            Self::Unreachable
+        } else if [
+            "wrong digest",
+            "authentication failure",
+            "unknown user name",
+        ]
+        .iter()
+        .any(|needle| text.contains(needle))
+        {
+            Self::AuthError
+        } else if text.contains("invalid snmp device ip")
+            || text.contains("snmp device ip is empty")
+        {
+            Self::ConfigurationError
+        } else {
+            Self::Unknown
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Timeout => "timeout",
+            Self::Unreachable => "unreachable",
+            Self::AuthError => "auth_error",
+            Self::ConfigurationError => "configuration_error",
+            Self::V3DiscoveryOrAuth => "v3_discovery_or_auth",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct TemplateMetricReading {
     pub key: String,
@@ -349,8 +418,11 @@ impl SnmpClient {
         let memory_used_bytes = self
             .query_memory_used_bytes(&mut session, sys_object_id.as_deref())
             .unwrap_or(None);
-        let hardware =
-            self.query_hardware_inventory_with_session(&mut session, sys_object_id.as_deref())?;
+        let hardware = self.query_hardware_inventory_with_session(
+            &mut session,
+            device,
+            sys_object_id.as_deref(),
+        )?;
 
         Ok(SnmpDeviceInfo {
             sys_name,
@@ -370,7 +442,7 @@ impl SnmpClient {
         let mut session = self.open_session(device)?;
         let sys_object_id = query_string(&mut session, &[1, 3, 6, 1, 2, 1, 1, 2, 0]).ok();
         Ok(self
-            .query_hardware_inventory_with_session(&mut session, sys_object_id.as_deref())?
+            .query_hardware_inventory_with_session(&mut session, device, sys_object_id.as_deref())?
             .sensors)
     }
 
@@ -497,7 +569,7 @@ impl SnmpClient {
             vendor_name.as_deref(),
         )?;
 
-        let mut bulk = BulkWalker::new(&mut session);
+        let mut bulk = BulkWalker::new(&mut session, device, sys_object_id.as_deref());
         let interfaces = query_diagnostic_interfaces(&mut bulk)?;
         let hardware = self
             .query_hardware_inventory_with_walker(&mut bulk, sys_object_id.as_deref())
@@ -1634,13 +1706,67 @@ fn query_u32_with_table_fallback(
 struct BulkWalker<'a> {
     session: &'a mut SyncSession,
     use_getnext: bool,
+    device_id: Option<i64>,
+    device_key: String,
+    sys_object_id: Option<String>,
 }
 
 impl<'a> BulkWalker<'a> {
-    fn new(session: &'a mut SyncSession) -> Self {
+    fn new(
+        session: &'a mut SyncSession,
+        device: &DeviceConfig,
+        sys_object_id: Option<&str>,
+    ) -> Self {
         Self {
             session,
             use_getnext: false,
+            device_id: device.id,
+            device_key: device
+                .id
+                .map_or_else(|| format!("ip:{}", device.ip), |id| format!("id:{id}")),
+            sys_object_id: sys_object_id
+                .filter(|oid| crate::snmp::template::is_valid_oid(oid))
+                .map(str::to_owned),
+        }
+    }
+
+    fn log_warning(
+        &self,
+        kind: WarningKind,
+        prefix: &[u32],
+        status: Option<u32>,
+        error_kind: Option<PollFailureKind>,
+    ) {
+        static WARNINGS: std::sync::OnceLock<std::sync::Mutex<WarningTracker>> =
+            std::sync::OnceLock::new();
+        let decision = WARNINGS
+            .get_or_init(|| std::sync::Mutex::new(WarningTracker::default()))
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .record(&self.device_key, kind, prefix);
+        let context = serde_json::json!({
+            "device_id": self.device_id,
+            "sys_object_id": self.sys_object_id,
+            "oid": oid_to_string(prefix),
+            "agent_status": status,
+            "error_kind": error_kind.map(PollFailureKind::as_str),
+        });
+        let message = match kind {
+            WarningKind::BulkFailed => "GETBULK failed; retrying with GETNEXT",
+            WarningKind::BulkRejected => "GETBULK rejected; retrying with GETNEXT",
+            WarningKind::HardwareColumn => "Hardware column unavailable",
+        };
+        match decision {
+            WarningDecision::First => tracing::warn!(context = %context, "{message}"),
+            WarningDecision::Repeated => tracing::debug!(context = %context, "{message}"),
+            WarningDecision::CapacityReached => {
+                tracing::warn!(
+                    error_code = "ERR_SNMP_WARNING_TRACKER_FULL",
+                    context = %context,
+                    "SNMP warning tracking is full; further new warnings are logged at DEBUG"
+                );
+                tracing::debug!(context = %context, "{message}");
+            }
         }
     }
 
@@ -1660,7 +1786,8 @@ impl<'a> BulkWalker<'a> {
             let response = match response {
                 Ok(response) => response,
                 Err(error) if !self.use_getnext => {
-                    tracing::warn!(%error, oid = %oid_to_string(prefix), "GETBULK failed; retrying with GETNEXT");
+                    let kind = PollFailureKind::classify(&AppError::Io(format!("{error:?}")));
+                    self.log_warning(WarningKind::BulkFailed, prefix, None, Some(kind));
                     self.use_getnext = true;
                     continue;
                 }
@@ -1683,7 +1810,7 @@ impl<'a> BulkWalker<'a> {
                     continue;
                 }
                 if !self.use_getnext && matches!(status, 1 | 2 | 5) {
-                    tracing::warn!(status, oid = %oid_to_string(prefix), "GETBULK rejected; retrying with GETNEXT");
+                    self.log_warning(WarningKind::BulkRejected, prefix, Some(status), None);
                     self.use_getnext = true;
                     continue;
                 }
@@ -1738,9 +1865,60 @@ impl<'a> BulkWalker<'a> {
 
     fn optional_column(&mut self, prefix: &[u32]) -> std::collections::BTreeMap<u32, SnmpValue> {
         self.column(prefix).unwrap_or_else(|error| {
-            tracing::warn!(%error, oid = %oid_to_string(prefix), "Hardware column unavailable");
+            self.log_warning(
+                WarningKind::HardwareColumn,
+                prefix,
+                None,
+                Some(PollFailureKind::classify(&error)),
+            );
             Default::default()
         })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum WarningKind {
+    BulkFailed,
+    BulkRejected,
+    HardwareColumn,
+}
+
+#[derive(Default)]
+struct WarningTracker {
+    entries: std::collections::HashSet<(String, WarningKind, Vec<u32>)>,
+    capacity_reported: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum WarningDecision {
+    First,
+    Repeated,
+    CapacityReached,
+}
+
+impl WarningTracker {
+    fn record(&mut self, device: &str, kind: WarningKind, prefix: &[u32]) -> WarningDecision {
+        let key = (
+            device.to_owned(),
+            kind,
+            if kind == WarningKind::HardwareColumn {
+                prefix.to_vec()
+            } else {
+                Vec::new()
+            },
+        );
+        if self.entries.contains(&key) {
+            return WarningDecision::Repeated;
+        }
+        if self.entries.len() == 8192 {
+            if !self.capacity_reported {
+                self.capacity_reported = true;
+                return WarningDecision::CapacityReached;
+            }
+            return WarningDecision::Repeated;
+        }
+        self.entries.insert(key);
+        WarningDecision::First
     }
 }
 
@@ -2231,9 +2409,13 @@ impl SnmpClient {
     fn query_hardware_inventory_with_session(
         &self,
         session: &mut SyncSession,
+        device: &DeviceConfig,
         sys_object_id: Option<&str>,
     ) -> Result<HardwareInventory, AppError> {
-        self.query_hardware_inventory_with_walker(&mut BulkWalker::new(session), sys_object_id)
+        self.query_hardware_inventory_with_walker(
+            &mut BulkWalker::new(session, device, sys_object_id),
+            sys_object_id,
+        )
     }
 
     fn query_hardware_inventory_with_walker(
@@ -2576,6 +2758,122 @@ pub(crate) mod template_collection_tests {
     use std::sync::atomic::Ordering;
 
     const MOCK_REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
+
+    #[test]
+    fn warning_tracker_stays_bounded_without_repeating_warnings_at_capacity() {
+        let mut tracker = WarningTracker::default();
+        for id in 0..8192 {
+            assert_eq!(
+                tracker.record(&id.to_string(), WarningKind::BulkFailed, &[1, 3]),
+                WarningDecision::First
+            );
+        }
+        assert_eq!(
+            tracker.record("0", WarningKind::BulkFailed, &[1, 4]),
+            WarningDecision::Repeated
+        );
+        assert_eq!(
+            tracker.record("new", WarningKind::BulkFailed, &[1, 3]),
+            WarningDecision::CapacityReached
+        );
+        assert_eq!(
+            tracker.record("new", WarningKind::BulkFailed, &[1, 3]),
+            WarningDecision::Repeated
+        );
+        assert_eq!(tracker.entries.len(), 8192);
+    }
+
+    #[test]
+    fn repeated_device_warnings_are_debug_and_have_safe_context() {
+        #[derive(Clone)]
+        struct Writer(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Writer {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(data);
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let output = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = output.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(move || Writer(sink.clone()))
+            .finish();
+        let (mut session, _server) = mock_session(vec![]);
+        let mut device = DeviceConfig::new("192.0.2.42", "community-secret");
+        device.id = Some(-938_475_123);
+        let walker = BulkWalker::new(&mut session, &device, Some("1.3.6.1.4.1.9.1"));
+        tracing::subscriber::with_default(subscriber, || {
+            walker.log_warning(
+                WarningKind::BulkFailed,
+                &[1, 3, 6, 1],
+                None,
+                Some(PollFailureKind::Timeout),
+            );
+            walker.log_warning(
+                WarningKind::BulkFailed,
+                &[1, 3, 6, 2],
+                None,
+                Some(PollFailureKind::Timeout),
+            );
+            walker.log_warning(
+                WarningKind::HardwareColumn,
+                &[1, 3, 6, 3],
+                None,
+                Some(PollFailureKind::Unknown),
+            );
+            walker.log_warning(
+                WarningKind::HardwareColumn,
+                &[1, 3, 6, 3],
+                None,
+                Some(PollFailureKind::Unknown),
+            );
+        });
+        let text = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        assert_eq!(
+            text.lines().filter(|line| line.contains("WARN ")).count(),
+            2,
+            "{text}"
+        );
+        assert_eq!(
+            text.lines().filter(|line| line.contains("DEBUG ")).count(),
+            2,
+            "{text}"
+        );
+        assert!(text.contains("\"device_id\":-938475123"));
+        assert!(text.contains("\"sys_object_id\":\"1.3.6.1.4.1.9.1\""));
+        assert!(text.contains("\"oid\":\"1.3.6.3\""));
+        assert!(text.contains("\"error_kind\":\"timeout\""));
+        assert!(!text.contains("community-secret"));
+        assert!(!text.contains("192.0.2.42"));
+    }
+
+    #[test]
+    fn poll_failure_classification_does_not_guess_ambiguous_v3_errors() {
+        assert_eq!(
+            PollFailureKind::classify(&AppError::Io("TimedOut".into())),
+            PollFailureKind::Timeout
+        );
+        assert_eq!(
+            PollFailureKind::classify(&AppError::Io("NetworkUnreachable".into())),
+            PollFailureKind::Unreachable
+        );
+        assert_eq!(
+            PollFailureKind::classify(&AppError::Validation(
+                "SNMPv3 engine discovery or authentication failed".into()
+            )),
+            PollFailureKind::V3DiscoveryOrAuth
+        );
+        assert_eq!(
+            PollFailureKind::classify(&AppError::Io("opaque error".into())),
+            PollFailureKind::Unknown
+        );
+    }
 
     struct MockWorker(Option<std::thread::JoinHandle<()>>);
 

@@ -148,6 +148,10 @@ pub fn export_document(value: &Value) -> Result<String, AppError> {
 }
 
 impl TemplateState {
+    pub fn baseline_source(&self, selector: &str) -> &str {
+        self.baseline.source(selector)
+    }
+
     pub fn selection(&self, oid: &str) -> Result<ProfileSelection, AppError> {
         if !is_valid_oid(oid) {
             return Err(validation("invalid numeric sysObjectID"));
@@ -353,8 +357,13 @@ pub fn profile_id(template: &VendorOidTemplate) -> String {
     }
 }
 
+static STATE: OnceLock<RwLock<TemplateState>> = OnceLock::new();
+
+pub fn initialized_runtime() -> Option<&'static RwLock<TemplateState>> {
+    STATE.get()
+}
+
 pub fn runtime() -> &'static RwLock<TemplateState> {
-    static STATE: OnceLock<RwLock<TemplateState>> = OnceLock::new();
     STATE.get_or_init(|| {
         let dir = crate::data_dir().join("custom_templates");
         if let Err(error) = std::fs::create_dir_all(&dir) {

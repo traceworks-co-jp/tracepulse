@@ -312,7 +312,7 @@ impl PredictiveMetricTemplate {
     }
 }
 
-pub(crate) fn is_valid_oid(value: &str) -> bool {
+pub fn is_valid_oid(value: &str) -> bool {
     let oid = value.strip_prefix('.').unwrap_or(value);
     if !oid
         .split('.')
@@ -624,7 +624,7 @@ impl VendorOidTemplate {
     }
 }
 
-pub(crate) fn oid_has_prefix(oid: &str, prefix: &str) -> bool {
+pub fn oid_has_prefix(oid: &str, prefix: &str) -> bool {
     let oid = oid.trim_start_matches('.');
     let prefix = prefix.trim_matches('.');
     oid == prefix
@@ -668,7 +668,7 @@ impl TemplateRegistry {
         })
     }
 
-    pub fn load(dir: &Path) -> Self {
+    pub fn bundled() -> Self {
         let templates = [
             include_str!("../../templates/generic.toml"),
             include_str!("../../templates/cisco.toml"),
@@ -688,10 +688,14 @@ impl TemplateRegistry {
         .into_iter()
         .map(|content| toml::from_str(content).expect("bundled template must be valid"))
         .collect();
-        let mut registry = Self {
+        Self {
             templates,
             sources: HashMap::new(),
-        };
+        }
+    }
+
+    pub fn load(dir: &Path) -> Self {
+        let mut registry = Self::bundled();
         let mut paths = match std::fs::read_dir(dir) {
             Ok(entries) => entries
                 .filter_map(|entry| match entry {

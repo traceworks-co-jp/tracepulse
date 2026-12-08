@@ -742,10 +742,21 @@ fn start_poll_task(
                     last_seen_at: dev.last_seen_at.clone(),
                 };
 
-                if reachability_client
+                let probe_error = reachability_client
                     .probe_device_once(&cfg, Duration::from_millis(600))
-                    .is_err()
+                    .err()
+                    .as_ref()
+                    .map(crate::snmp::client::PollFailureKind::classify);
+                if let Some(id) = cfg.id
+                    && let Err(_error) = engine.repository.record_poll_diagnostic(id, probe_error)
                 {
+                    tracing::error!(
+                        error_code = "ERR_POLL_DIAGNOSTIC_WRITE",
+                        context = %serde_json::json!({"device_id": id, "error_kind": "database_error"}),
+                        "Poll diagnostic could not be saved"
+                    );
+                }
+                if probe_error.is_some() {
                     if let Err(error) = engine.update_device_status(&cfg, "offline", false) {
                         tracing::error!(device = %cfg.ip, %error, "Offline status transition could not be saved");
                     }

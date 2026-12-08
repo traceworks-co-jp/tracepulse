@@ -92,6 +92,14 @@ pub struct WebExtensionReply {
     pub headers: Vec<(String, String)>,
 }
 
+pub struct WebExtensionBinaryReply {
+    pub status: String,
+    pub content_type: String,
+    pub body: Vec<u8>,
+    pub no_cache: bool,
+    pub headers: Vec<(String, String)>,
+}
+
 pub trait WebExtensionProvider: Send + Sync {
     fn handle_request(
         &self,
@@ -124,6 +132,29 @@ pub trait WebExtensionProvider: Send + Sync {
         _body: &str,
     ) -> Result<(), WebExtensionResponse> {
         Ok(())
+    }
+
+    fn handle_binary_request(
+        &self,
+        _method: &str,
+        _path: &str,
+        _query: &str,
+        _body: &str,
+        _headers: &HashMap<String, String>,
+    ) -> Option<WebExtensionBinaryReply> {
+        None
+    }
+
+    fn handle_binary_request_with_config(
+        &self,
+        method: &str,
+        path: &str,
+        query: &str,
+        body: &str,
+        headers: &HashMap<String, String>,
+        _config: &Arc<Mutex<AppConfig>>,
+    ) -> Option<WebExtensionBinaryReply> {
+        self.handle_binary_request(method, path, query, body, headers)
     }
 
     fn redact_secrets(&self, _headers: &HashMap<String, String>) -> bool {
@@ -187,6 +218,10 @@ pub trait WebExtensionProvider: Send + Sync {
     }
 
     fn settings_html(&self) -> String {
+        String::new()
+    }
+
+    fn settings_maintenance_html(&self) -> String {
         String::new()
     }
 
@@ -640,6 +675,35 @@ fn respond_extension_reply(
     Ok(())
 }
 
+fn respond_extension_binary(
+    mut stream: TcpStream,
+    reply: WebExtensionBinaryReply,
+) -> Result<(), AppError> {
+    let cache_control = if reply.no_cache {
+        "Cache-Control: no-store"
+    } else {
+        "Cache-Control: public, max-age=86400"
+    };
+    let extra_headers = reply
+        .headers
+        .into_iter()
+        .filter(|(name, value)| !name.contains(['\r', '\n', ':']) && !value.contains(['\r', '\n']))
+        .map(|(name, value)| format!("{name}: {value}\r\n"))
+        .collect::<String>();
+    let headers = format!(
+        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{}\r\n{}X-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+        reply.status,
+        reply.content_type,
+        reply.body.len(),
+        cache_control,
+        extra_headers,
+    );
+    stream.write_all(headers.as_bytes())?;
+    stream.write_all(&reply.body)?;
+    stream.flush()?;
+    Ok(())
+}
+
 // ─── Router ──────────────────────────────────────────────────────────────────
 
 #[allow(clippy::too_many_arguments)]
@@ -894,6 +958,19 @@ fn handle_connection(stream: TcpStream, context: ConnectionContext) -> Result<()
                 AppError::Io(error)
             });
         }
+    }
+
+    if let Some(extension) = web_extension.as_deref()
+        && let Some(response) = extension.handle_binary_request_with_config(
+            &req.method,
+            clean_path,
+            query,
+            &req.body,
+            &req.headers,
+            &cfg,
+        )
+    {
+        return respond_extension_binary(stream, response);
     }
 
     if let Some(extension) = web_extension.as_deref()
@@ -4163,6 +4240,9 @@ fn page_settings(
     if show_core_settings {
         html.push_str(SETTINGS_ACTIONS_HTML);
     }
+    if let Some(extension) = extension {
+        html.push_str(&extension.settings_maintenance_html());
+    }
     html.push_str("</main>");
     if show_core_settings {
         html.push_str("<script>\n");
@@ -5940,7 +6020,21 @@ fn run_polling_loop_with_observer(
                 Ok(devices) => devices.into_iter().filter_map(|device| {
                     match r.resolved_snmp_config(&device.ip, &snmp_overrides, &device.community) {
                         Ok(config) => Some((device, config)),
-                        Err(error) => { tracing::error!(ip=%device.ip, %error, "Polling skipped: invalid SNMP credentials"); None }
+                        Err(error) => {
+                            if let Some(id) = device.id
+                                && let Err(_diagnostic_error) = r.record_poll_diagnostic(
+                                    id, Some(crate::snmp::client::PollFailureKind::ConfigurationError)
+                                )
+                            {
+                                tracing::error!(
+                                    error_code = "ERR_POLL_DIAGNOSTIC_WRITE",
+                                    context = %serde_json::json!({"device_id": id, "error_kind": "database_error"}),
+                                    "Poll diagnostic could not be saved"
+                                );
+                            }
+                            tracing::error!(ip=%device.ip, %error, "Polling skipped: invalid SNMP credentials");
+                            None
+                        }
                     }
                 }).collect::<Vec<_>>(),
                 Err(error) => {
@@ -5985,7 +6079,9 @@ fn run_polling_loop_with_observer(
                     let client = SnmpClient::with_snmp_config(snmp_overrides.default_community.clone(), snmp_overrides);
 
                     // 死活確認
-                    let is_online = client.probe_device(&dev_config).is_ok();
+                    let probe_error = client.probe_device(&dev_config).err()
+                        .as_ref().map(crate::snmp::client::PollFailureKind::classify);
+                    let is_online = probe_error.is_none();
                     let status = if is_online {
                         "online"
                     } else {
@@ -6016,6 +6112,7 @@ fn run_polling_loop_with_observer(
                         device_id,
                         status: status.to_string(),
                         polling_succeeded: is_online,
+                        probe_error,
                         sampled_at: now.clone(),
                         metrics: None,
                         sys_object_id: None,
@@ -6120,6 +6217,16 @@ fn run_polling_loop_with_observer(
             };
 
             if let Ok(r) = repo.lock() {
+                if result.device_id != 0
+                    && let Err(_error) =
+                        r.record_poll_diagnostic(result.device_id, result.probe_error)
+                {
+                    tracing::error!(
+                        error_code = "ERR_POLL_DIAGNOSTIC_WRITE",
+                        context = %serde_json::json!({"device_id": result.device_id, "error_kind": "database_error"}),
+                        "Poll diagnostic could not be saved"
+                    );
+                }
                 let dev_config = DeviceConfig {
                     id: Some(result.device_id),
                     name: result.name.clone(),
@@ -6324,6 +6431,7 @@ struct PollResult {
     device_id: i64,
     status: String,
     polling_succeeded: bool,
+    probe_error: Option<crate::snmp::client::PollFailureKind>,
     sampled_at: String,
     metrics: Option<crate::db::models::DeviceMetrics>,
     template_metrics: Vec<crate::snmp::client::TemplateMetricReading>,
@@ -6341,6 +6449,7 @@ impl PollResult {
             device_id: 0,
             status: "offline".to_string(),
             polling_succeeded: false,
+            probe_error: Some(crate::snmp::client::PollFailureKind::Unknown),
             sampled_at: chrono_now(),
             metrics: None,
             template_metrics: vec![],
@@ -6932,6 +7041,121 @@ mod tests {
         worker.join().unwrap();
         assert!(response.starts_with("HTTP/1.1 401 Unauthorized"));
     }
+
+    #[test]
+    fn binary_extension_is_authorized_and_preserves_wire_bytes() {
+        use super::{
+            ConnectionContext, WebExtensionBinaryReply, WebExtensionProvider, WebExtensionResponse,
+            WebServer, handle_connection,
+        };
+        use std::collections::HashMap;
+        use std::io::{Read, Write};
+        use std::net::{TcpListener, TcpStream};
+        use std::sync::Arc;
+
+        struct Binary(bool);
+        impl WebExtensionProvider for Binary {
+            fn handle_request(
+                &self,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &str,
+            ) -> Option<WebExtensionResponse> {
+                None
+            }
+            fn authorize_request(
+                &self,
+                _: &str,
+                _: &str,
+                _: &HashMap<String, String>,
+                _: &str,
+            ) -> Result<(), WebExtensionResponse> {
+                if self.0 {
+                    Ok(())
+                } else {
+                    Err(WebExtensionResponse {
+                        status: "401 Unauthorized".into(),
+                        content_type: "application/json".into(),
+                        body: "{}".into(),
+                        no_cache: true,
+                    })
+                }
+            }
+            fn handle_binary_request(
+                &self,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &HashMap<String, String>,
+            ) -> Option<WebExtensionBinaryReply> {
+                Some(WebExtensionBinaryReply {
+                    status: "200 OK".into(),
+                    content_type: "application/zip".into(),
+                    body: vec![0x50, 0x4b, 0x00, 0x80, 0xff],
+                    no_cache: true,
+                    headers: vec![(
+                        "Content-Disposition".into(),
+                        "attachment; filename=\"test.zip\"".into(),
+                    )],
+                })
+            }
+        }
+        for allowed in [false, true] {
+            let connection = initialize_database(std::path::Path::new(":memory:")).unwrap();
+            let server = WebServer::with_limits(
+                "127.0.0.1",
+                0,
+                AppConfig::default(),
+                Repository::new(connection).unwrap(),
+                WebLimits::community(),
+            );
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let worker = std::thread::spawn(move || {
+                let (stream, _) = listener.accept().unwrap();
+                handle_connection(
+                    stream,
+                    ConnectionContext {
+                        repo: Arc::clone(&server.repository),
+                        jobs: Arc::clone(&server.jobs),
+                        cfg: Arc::clone(&server.config),
+                        cfg_path: server.config_path.clone(),
+                        limits: server.limits,
+                        web_extension: Some(Arc::new(Binary(allowed))),
+                        community_notifications: None,
+                    },
+                )
+                .unwrap();
+            });
+            let mut client = TcpStream::connect(address).unwrap();
+            client
+                .write_all(b"POST /binary HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n")
+                .unwrap();
+            let mut response = Vec::new();
+            client.read_to_end(&mut response).unwrap();
+            worker.join().unwrap();
+            let end = response
+                .windows(4)
+                .position(|part| part == b"\r\n\r\n")
+                .unwrap()
+                + 4;
+            let headers = std::str::from_utf8(&response[..end]).unwrap();
+            if allowed {
+                assert!(headers.starts_with("HTTP/1.1 200 OK"));
+                assert!(headers.contains("Content-Type: application/zip\r\n"));
+                assert!(headers.contains("Content-Length: 5\r\n"));
+                assert!(headers.contains("Cache-Control: no-store\r\n"));
+                assert!(
+                    headers.contains("Content-Disposition: attachment; filename=\"test.zip\"\r\n")
+                );
+                assert_eq!(&response[end..], &[0x50, 0x4b, 0x00, 0x80, 0xff]);
+            } else {
+                assert!(headers.starts_with("HTTP/1.1 401 Unauthorized"));
+            }
+        }
+    }
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
     use std::sync::{Arc, Mutex};
@@ -7251,6 +7475,35 @@ mod tests {
         assert!(!html.contains("var INIT"));
         assert!(!html.contains("settings.js"));
         assert!(!html.contains("saveSettings()"));
+    }
+
+    #[test]
+    fn settings_maintenance_follows_save_actions_without_affecting_community() {
+        struct Maintenance;
+        impl super::WebExtensionProvider for Maintenance {
+            fn handle_request(
+                &self,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &str,
+            ) -> Option<super::WebExtensionResponse> {
+                None
+            }
+
+            fn settings_html(&self) -> String {
+                "<section id='extra-settings'></section>".into()
+            }
+
+            fn settings_maintenance_html(&self) -> String {
+                "<section id='maintenance'></section>".into()
+            }
+        }
+        let config = Arc::new(Mutex::new(AppConfig::default()));
+        let html = super::page_settings(&config, Some(&Maintenance), true);
+        assert!(html.find("id='extra-settings'").unwrap() < html.find("saveSettings()").unwrap());
+        assert!(html.find("saveSettings()").unwrap() < html.find("id='maintenance'").unwrap());
+        assert!(!super::page_settings(&config, None, true).contains("id='maintenance'"));
     }
 
     #[test]

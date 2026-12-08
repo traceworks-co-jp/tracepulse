@@ -278,6 +278,20 @@ impl Repository {
         Ok(())
     }
 
+    pub fn record_poll_diagnostic(
+        &self,
+        device_id: i64,
+        error: Option<crate::snmp::client::PollFailureKind>,
+    ) -> Result<(), AppError> {
+        self.connection.execute(
+            "INSERT INTO device_poll_diagnostics(device_id, error_kind, polled_at)
+             VALUES (?1, ?2, CURRENT_TIMESTAMP)
+             ON CONFLICT(device_id) DO UPDATE SET error_kind=excluded.error_kind, polled_at=excluded.polled_at",
+            params![device_id, error.map(|kind| kind.as_str())],
+        )?;
+        Ok(())
+    }
+
     pub fn update_device_status_with_transition(
         &self,
         device: &crate::device::types::DeviceConfig,
@@ -2479,6 +2493,52 @@ fn parse_interface_spike_details(details: &str) -> Option<(String, i32, u64, u64
 #[cfg(test)]
 mod counter_tests {
     use super::counter32_delta;
+
+    #[test]
+    fn poll_diagnostic_keeps_only_latest_classification_and_clears_on_success() {
+        use super::Repository;
+        use crate::db::sqlite::initialize_database;
+        use crate::snmp::client::PollFailureKind;
+        let repository =
+            Repository::new(initialize_database(std::path::Path::new(":memory:")).unwrap())
+                .unwrap();
+        let id = repository
+            .save_device_config(&crate::device::DeviceConfig::new("192.0.2.1", "secret"))
+            .unwrap();
+        repository
+            .record_poll_diagnostic(id, Some(PollFailureKind::Timeout))
+            .unwrap();
+        repository
+            .record_poll_diagnostic(id, Some(PollFailureKind::Unreachable))
+            .unwrap();
+        let stored: String = repository
+            .connection
+            .query_row(
+                "SELECT error_kind FROM device_poll_diagnostics WHERE device_id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, "unreachable");
+        repository.record_poll_diagnostic(id, None).unwrap();
+        let cleared: Option<String> = repository
+            .connection
+            .query_row(
+                "SELECT error_kind FROM device_poll_diagnostics WHERE device_id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(cleared, None);
+        repository.remove_device_by_ip("192.0.2.1").unwrap();
+        let count: u64 = repository
+            .connection
+            .query_row("SELECT COUNT(*) FROM device_poll_diagnostics", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, 0);
+    }
 
     #[test]
     fn counter_reset_does_not_become_a_near_u32_max_delta() {
