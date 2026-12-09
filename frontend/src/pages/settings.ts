@@ -139,7 +139,9 @@ export function saveSettings(): void {
         health_critical_threshold: parseInt(element<HTMLInputElement>("crit_t").value, 10),
         history_days: parseInt(element<HTMLInputElement>("days").value, 10),
     };
-    fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json", ...window.tracepulseRequestHeaders?.() }, body: JSON.stringify(payload) })
+    const tasks: Promise<void>[] = [];
+    window.dispatchEvent(new CustomEvent("tracepulse-settings-saving", { detail: { tasks } }));
+    Promise.all(tasks).then(() => fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json", ...window.tracepulseRequestHeaders?.() }, body: JSON.stringify(payload) }))
         .then((response) => response.json())
         .then((data: { ok?: boolean; error?: string }) => {
             if (data.ok) {
@@ -152,6 +154,7 @@ export function saveSettings(): void {
 
 export function resetDefaults(): void {
     populateForm({ interval: 30, community: "public", timezone: "utc", error_rate: 0.05, spike: 10, warn: 80, crit: 60, days: 7 });
+    window.dispatchEvent(new Event("tracepulse-settings-reset"));
 }
 
 window.populateForm = populateForm;
