@@ -204,6 +204,7 @@ struct TemplateKey {
 struct TemplateField {
     information_element: u16,
     length: u16,
+    enterprise_number: Option<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -861,16 +862,20 @@ fn cache_templates(
             let raw_element = read_u16(set, offset).unwrap_or_default();
             let length = read_u16(set, offset + 2).unwrap_or_default();
             offset += 4;
-            if raw_element & 0x8000 != 0 {
-                if offset + 4 > set.len() {
+            let enterprise_number = if raw_element & 0x8000 != 0 {
+                let Some(pen) = read_u32(set, offset) else {
                     valid = false;
                     break;
-                }
+                };
                 offset += 4;
-            }
+                Some(pen)
+            } else {
+                None
+            };
             fields.push(TemplateField {
                 information_element: raw_element & 0x7fff,
                 length,
+                enterprise_number,
             });
         }
         if valid {
@@ -1077,6 +1082,9 @@ fn decode_record(
         };
         let value = data.get(offset..offset + length)?;
         offset += length;
+        if field.enterprise_number.is_some() {
+            continue;
+        }
         match field.information_element {
             8 | 27 => source_ip = decode_ip(value),
             12 | 28 => destination_ip = decode_ip(value),
@@ -1219,9 +1227,9 @@ fn parse_netflow_v5(payload: &[u8], exporter: IpAddr, observed_at: &str) -> Vec<
             1 => "ICMP",
             value => return_unknown_protocol(value),
         };
-        let source_port = u16::from_be_bytes(payload[offset + 40..offset + 42].try_into().unwrap());
+        let source_port = u16::from_be_bytes(payload[offset + 32..offset + 34].try_into().unwrap());
         let destination_port =
-            u16::from_be_bytes(payload[offset + 42..offset + 44].try_into().unwrap());
+            u16::from_be_bytes(payload[offset + 34..offset + 36].try_into().unwrap());
         records.push(FlowRecord {
             exporter_ip: Some(exporter.to_string()),
             source_ip,
@@ -1312,15 +1320,28 @@ mod tests {
         packet[2..4].copy_from_slice(&1u16.to_be_bytes());
         packet[24..28].copy_from_slice(&[192, 0, 2, 1]);
         packet[28..32].copy_from_slice(&[198, 51, 100, 2]);
+        packet[36..38].copy_from_slice(&7u16.to_be_bytes());
+        packet[38..40].copy_from_slice(&8u16.to_be_bytes());
         packet[40..44].copy_from_slice(&10u32.to_be_bytes());
         packet[44..48].copy_from_slice(&1000u32.to_be_bytes());
+        packet[56..58].copy_from_slice(&1234u16.to_be_bytes());
+        packet[58..60].copy_from_slice(&443u16.to_be_bytes());
+        packet[61] = 0x12;
         packet[62] = 6;
-        packet[64..66].copy_from_slice(&1234u16.to_be_bytes());
-        packet[66..68].copy_from_slice(&443u16.to_be_bytes());
+        packet[64..66].copy_from_slice(&64512u16.to_be_bytes());
+        packet[66..68].copy_from_slice(&64513u16.to_be_bytes());
         let records = parse_netflow_v5(&packet, IpAddr::V4(Ipv4Addr::UNSPECIFIED), "now");
         assert_eq!(records.len(), 1);
+        assert_eq!(records[0].source_ip, "192.0.2.1");
+        assert_eq!(records[0].destination_ip, "198.51.100.2");
+        assert_eq!(records[0].source_port, 1234);
+        assert_eq!(records[0].destination_port, 443);
         assert_eq!(records[0].protocol, "TCP");
         assert_eq!(records[0].bytes, 1000);
+        assert_eq!(records[0].packets, 10);
+        assert_eq!(records[0].ingress_if_index, Some(7));
+        assert_eq!(records[0].egress_if_index, Some(8));
+        assert_eq!(records[0].tcp_flags, 0x12);
     }
 
     #[test]
@@ -1427,6 +1448,98 @@ mod tests {
     }
 
     #[test]
+    fn ignores_enterprise_fields_without_losing_record_alignment() {
+        let mut template_set = Vec::new();
+        template_set.extend_from_slice(&256_u16.to_be_bytes());
+        template_set.extend_from_slice(&14_u16.to_be_bytes());
+        for (element, length, pen) in [
+            (8, 4, None),
+            (1, 4, Some(29305_u32)),
+            (12, 4, None),
+            (7, 2, None),
+            (11, 2, None),
+            (4, 1, None),
+            (1, 4, None),
+            (2, 4, None),
+            (2, 4, Some(29305)),
+            (8, 4, Some(4242)),
+            (7, 2, Some(4242)),
+            (11, 2, Some(0)),
+            (4, 1, Some(4242)),
+            (1, u16::MAX, Some(4242)),
+        ] {
+            let raw_element: u16 = if pen.is_some() {
+                element | 0x8000
+            } else {
+                element
+            };
+            template_set.extend_from_slice(&raw_element.to_be_bytes());
+            template_set.extend_from_slice(&length.to_be_bytes());
+            if let Some(pen) = pen {
+                template_set.extend_from_slice(&pen.to_be_bytes());
+            }
+        }
+
+        let mut data_set = Vec::new();
+        for _ in 0..2 {
+            data_set.extend_from_slice(&[192, 0, 2, 1]);
+            data_set.extend_from_slice(&9_000_u32.to_be_bytes());
+            data_set.extend_from_slice(&[198, 51, 100, 2]);
+            data_set.extend_from_slice(&1234_u16.to_be_bytes());
+            data_set.extend_from_slice(&443_u16.to_be_bytes());
+            data_set.push(6);
+            data_set.extend_from_slice(&1_000_u32.to_be_bytes());
+            data_set.extend_from_slice(&10_u32.to_be_bytes());
+            data_set.extend_from_slice(&90_u32.to_be_bytes());
+            data_set.extend_from_slice(&[203, 0, 113, 1]);
+            data_set.extend_from_slice(&9999_u16.to_be_bytes());
+            data_set.extend_from_slice(&8888_u16.to_be_bytes());
+            data_set.push(17);
+            data_set.extend_from_slice(&[3, 0xaa, 0xbb, 0xcc]);
+        }
+
+        let mut message = vec![0; 16];
+        message[0..2].copy_from_slice(&10_u16.to_be_bytes());
+        append_set(&mut message, 2, &template_set);
+        append_set(&mut message, 256, &data_set);
+        let message_len = message.len() as u16;
+        message[2..4].copy_from_slice(&message_len.to_be_bytes());
+
+        let records = parse_datagram(FlowProtocol::Ipfix, &message);
+        assert_eq!(records.len(), 2);
+        for record in records {
+            assert_eq!(record.source_ip, "192.0.2.1");
+            assert_eq!(record.destination_ip, "198.51.100.2");
+            assert_eq!(record.source_port, 1234);
+            assert_eq!(record.destination_port, 443);
+            assert_eq!(record.protocol, "TCP");
+            assert_eq!(record.bytes, 1_000);
+            assert_eq!(record.packets, 10);
+        }
+    }
+
+    #[test]
+    fn rejects_ipfix_template_with_truncated_enterprise_number() {
+        let templates: TemplateCache = Arc::new(Mutex::new(HashMap::new()));
+        let exporter = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
+        let mut template_set = Vec::new();
+        template_set.extend_from_slice(&256_u16.to_be_bytes());
+        template_set.extend_from_slice(&1_u16.to_be_bytes());
+        template_set.extend_from_slice(&0x8001_u16.to_be_bytes());
+        template_set.extend_from_slice(&4_u16.to_be_bytes());
+        template_set.extend_from_slice(&[0, 0, 0x72]);
+
+        cache_templates(
+            TemplateFormat::Ipfix,
+            exporter,
+            0,
+            &template_set,
+            &templates,
+        );
+        assert!(templates.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn decodes_tls_sni_from_ipfix_variable_length_field() {
         let exporter = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 10));
         let templates: TemplateCache = Arc::new(Mutex::new(HashMap::new()));
@@ -1520,52 +1633,26 @@ mod tests {
 
     #[test]
     fn applies_template_sampling_and_interface_fields() {
-        let fields = vec![
-            TemplateField {
-                information_element: 8,
-                length: 4,
-            },
-            TemplateField {
-                information_element: 12,
-                length: 4,
-            },
-            TemplateField {
-                information_element: 4,
-                length: 1,
-            },
-            TemplateField {
-                information_element: 1,
-                length: 4,
-            },
-            TemplateField {
-                information_element: 2,
-                length: 4,
-            },
-            TemplateField {
-                information_element: 6,
-                length: 1,
-            },
-            TemplateField {
-                information_element: 10,
-                length: 2,
-            },
-            TemplateField {
-                information_element: 14,
-                length: 2,
-            },
-            TemplateField {
-                information_element: 34,
-                length: 2,
-            },
-            TemplateField {
-                information_element: 18,
-                length: 4,
-            },
-            TemplateField {
-                information_element: 195,
-                length: 1,
-            },
-        ];
+        let fields: Vec<_> = [
+            (8, 4),
+            (12, 4),
+            (4, 1),
+            (1, 4),
+            (2, 4),
+            (6, 1),
+            (10, 2),
+            (14, 2),
+            (34, 2),
+            (18, 4),
+            (195, 1),
+        ]
+        .into_iter()
+        .map(|(information_element, length)| TemplateField {
+            information_element,
+            length,
+            enterprise_number: None,
+        })
+        .collect();
         let mut data = Vec::new();
         data.extend_from_slice(&[192, 0, 2, 1]);
         data.extend_from_slice(&[198, 51, 100, 2]);
