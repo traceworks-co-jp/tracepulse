@@ -63,6 +63,7 @@
     return fetch("/api/notifications", { method: "POST", headers: { "Content-Type": "application/json", ...window.tracepulseRequestHeaders?.() }, body: JSON.stringify(notificationsPayload()) }).then((response) => response.json()).then((data) => {
       if (data.ok) {
         showNotifyToast(true, t("notifications_saved"));
+        window.dispatchEvent(new Event("tracepulse-settings-saved"));
         return true;
       }
       showNotifyToast(false, data.error || "Unknown error");
@@ -84,6 +85,8 @@
   window.registerTranslations?.({
     en: {
       notify_destinations: "Alerting & Destinations",
+      notify_enabled: "Enabled",
+      notify_disabled: "Disabled",
       notify_enable_slack: "Enable Slack",
       notify_enable_teams: "Enable Teams",
       notify_enable_syslog: "Enable Syslog",
@@ -123,6 +126,8 @@
     },
     ja: {
       notify_destinations: "\u30A2\u30E9\u30FC\u30C8\u901A\u77E5\u3068\u9001\u4FE1\u5148",
+      notify_enabled: "\u6709\u52B9",
+      notify_disabled: "\u7121\u52B9",
       notify_enable_slack: "Slack \u3092\u6709\u52B9\u306B\u3059\u308B",
       notify_enable_teams: "Teams \u3092\u6709\u52B9\u306B\u3059\u308B",
       notify_enable_syslog: "Syslog \u3092\u6709\u52B9\u306B\u3059\u308B",
@@ -162,6 +167,11 @@
     }
   });
   window.applyLanguage?.();
+  window.addEventListener("tracepulse-language-change", () => {
+    document.querySelectorAll(".destination-card").forEach((card) => {
+      card.dispatchEvent(new Event("tracepulse-notification-language-change"));
+    });
+  });
   fetch("/api/notifications").then(async (response) => {
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     return await response.json();

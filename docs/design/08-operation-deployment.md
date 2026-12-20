@@ -15,6 +15,7 @@
 - `trace-pulse.exe`
 - `config.toml`
 - `data.db`
+- 資格情報の暗号化に使う `secret.key`
 - 必要に応じてログ出力先フォルダ
 
 ## 配布時の確認項目
@@ -37,6 +38,7 @@
 trace-pulse.exe
 config.toml
 data.db
+secret.key
 logs/
 ```
 
@@ -63,7 +65,7 @@ Operator -> monitor dashboard / run diagnostics
 ## 運用注意
 
 - SNMP community を個別管理する
-- retention を環境ごとに見直す
+- `history_days` は設定可能だが、履歴の自動削除は現行の起動経路に接続されていない
 - しきい値は初期値のまま固定しない
 
 ## 障害時

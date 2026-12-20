@@ -921,7 +921,22 @@ impl SnmpClient {
             Some(name) => name.to_string(),
             None => {
                 let name_oid = indexed_oid(&table.name, if_index)?;
-                query_string(&mut session, &name_oid).unwrap_or_else(|_| format!("if-{}", if_index))
+                let if_name_oid = [1u32, 3, 6, 1, 2, 1, 31, 1, 1, 1, 1, if_index];
+                let if_descr_oid = [1u32, 3, 6, 1, 2, 1, 2, 2, 1, 2, if_index];
+                query_string(&mut session, &if_name_oid)
+                    .ok()
+                    .filter(|name| !name.trim().is_empty())
+                    .or_else(|| {
+                        query_string(&mut session, &if_descr_oid)
+                            .ok()
+                            .filter(|name| !name.trim().is_empty())
+                    })
+                    .or_else(|| {
+                        query_string(&mut session, &name_oid)
+                            .ok()
+                            .filter(|name| !name.trim().is_empty())
+                    })
+                    .unwrap_or_else(|| format!("if-{}", if_index))
             }
         };
         let mut interface = InterfaceMonitor::from_snmp_snapshot(
@@ -3793,7 +3808,7 @@ oid = "1.3.6.1.4.1.65000.4.0"
                 templates: std::sync::Arc::new(registry),
                 destination_port: DEFAULT_SNMP_PORT,
             };
-            let (session, server) = mock_session(vec![
+            let mut replies = vec![
                 ("1.3.6.1.2.1.1.2.0", encoded_oid(sys_object_id)),
                 ("1.3.6.1.2.1.2.2.1.7.7", tlv(0x02, &[1])),
                 ("1.3.6.1.2.1.2.2.1.8.7", tlv(0x02, &[status])),
@@ -3810,8 +3825,12 @@ oid = "1.3.6.1.4.1.65000.4.0"
                 ("1.3.6.1.2.1.10.7.2.1.16.7", tlv(0x41, &[0])),
                 ("1.3.6.1.2.1.2.2.1.10.7", tlv(0x41, &[100])),
                 ("1.3.6.1.2.1.2.2.1.16.7", tlv(0x41, &[0, 200])),
-                (name_oid, tlv(0x04, b"Ethernet7")),
-            ]);
+            ];
+            if name_oid != "1.3.6.1.2.1.31.1.1.1.1.7" {
+                replies.push(("1.3.6.1.2.1.31.1.1.1.1.7", tlv(0x04, b"")));
+            }
+            replies.push((name_oid, tlv(0x04, b"Ethernet7")));
+            let (session, server) = mock_session(replies);
             let interface = client
                 .query_interface_with_session(session, 7, None)
                 .unwrap();

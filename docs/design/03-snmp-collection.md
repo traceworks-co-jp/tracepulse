@@ -4,7 +4,7 @@
 
 - SNMP v2c / v3 の数値 OID を直接 GET / GETNEXT する。
 - `.mib` / `.txt` のランタイム解析、ASN.1 パーサー、IMPORTS 依存解決、シンボル名解決は実装しない。
-- RFC 標準を基礎とし、Cisco・Yamaha RT・Juniper・Fortinet FortiGate・MikroTik RouterOS・Arista EOS の数値 OID テンプレートも公式リポジトリ・配布アーカイブ・Docker イメージに同梱する。これ以外の追加定義は、出典・利用条件を確認してから採用する。
+- RFC 標準を基礎とし、前掲のベンダー別数値 OID テンプレートをバイナリに同梱する。これ以外の追加定義は、出典・利用条件を確認してから採用する。
 - 数値 OID の記述だけで、ベンダーとの契約やアクセス権が免除されるわけではない。第三者テンプレートの説明文等にも利用条件があり得るため、適法な入手・利用を確認する。
 
 ## GUI-managed definitions (SQLite)
@@ -215,7 +215,7 @@ CPU・メモリ OID は generic に含まれず、SNMP agent の設定・公開�
 - Arista はCPUに標準HOST-RESOURCES-MIBを選択し、温度・ファン・電源などは全機器共通の標準ENTITY-MIB / ENTITY-SENSOR-MIB収集に任せる。テンプレート側でセンサー行・列の独自対応付けは追加しない。
 - PAN-OS CPUはMP scalarを通常CPUとして取得し、DP CPUテーブルはpercent追加メトリクスとしてscale後に最大値を表示する。Active / Maximum Sessionsは割合値に変換しない。
 - Ubiquiti / HPE AOS-Sのメモリ計算は行キーごとに`(Total - Free) / Total * 100`を行い、使用bytesは`Total - Free`として記録する。対応するTotal / Freeメトリクスも個別に表示する。
-- 数値追加メトリクスの`scale`は生値に乗算してから表示・保存する。既定値は1。percent単位はscale適用後に0〜100の範囲を検証し、指定aggregation（first / max）で集約する。Web/TUI共通のポーリングで取得できた値は`template_metric_samples`へ機器・metric key・値・単位・取得時刻とともに保存し、通常の履歴保持日数で削除する。欠測値・取得エラーは保存しない。
+- 数値追加メトリクスの`scale`は生値に乗算してから表示・保存する。既定値は1。percent単位はscale適用後に0〜100の範囲を検証し、指定aggregation（first / max）で集約する。Web/TUI共通のポーリングで取得できた値は`template_metric_samples`へ機器・metric key・値・単位・取得時刻とともに保存する。`history_days`による自動削除は現在の起動経路に接続されていない。欠測値・取得エラーは保存しない。
 - HPE AOS-SのCPUは百分率、メモリTotal / Freeはbyte値。enterprise 11の選択は配下の他製品にも一致し得るため、対象外機器にはより具体的な`sysObjectID_prefix`を用意する。Aruba AOS-CXはPEN 47196で別に選択し、指定されたCPU・メモリ直接割合OIDを使う。CPUにはHOST-RESOURCES-MIBの候補フォールバックを残す。
 - Allied Telesisは提示されたCPU・メモリOIDとFan / PSUの名前・状態列を使用する。状態値2をNormalとし、その他は正常と決めつけずwarning表示する。
 - 新規定義は模擬 SNMP エージェントで検証する。機種・OS・SNMP view ごとの公開範囲は異なるため、実機で確認し、必要なら BYO で機種別に上書きする。
@@ -386,6 +386,7 @@ docker run -p 8080:8080 \
 ```
 
 バインドマウント元は事前に作成する。標準定義はバイナリ内蔵のため、このマウントで失われない。
+この例はbridgeネットワークを使う。ホストLAN上の機器へ直接アクセスできない場合は、Compose設定を参考にLinuxではhost networkingを検討する（その場合は`-p`不要）。Ping/TracerouteのICMP診断には`NET_RAW` capabilityが必要で、Docker Desktopではhost networkingの明示的な有効化が必要。
 
 ## TOML スキーマ
 
@@ -481,7 +482,7 @@ state_labels = { "2" = "On", "8" = "Failed" }
 
 ## 旧構成からの移行
 
-- 公式同梱のベンダーは上記 3 定義に限定する。それ以外の旧 `templates/*.toml` は、利用権を確認して `custom_templates/` に移す。
+- 現行では RFC generic と前掲の13件のベンダー定義を同梱する。それ以外の旧 `templates/*.toml` は、利用権を確認して `custom_templates/` に移す。
 - `templates/` の外部自動探索は行わない。内蔵ベンダー定義の変更は `custom_templates/` の同一セレクターで行う。汎用 RFC フォールバックは置き換えない。
 - 同梱ベンダー以外の独自 CPU 等は BYO または明示的な手動 OID 設定が必要。
 - LLDP/CDP の既存トポロジー探索は監視メトリクスとは分離し、従来どおり維持する。

@@ -212,6 +212,10 @@ var TracePulseDiscovery = (() => {
   function existingIps() {
     return window.DISCOVERY_EXISTING ?? (window.DISCOVERY_EXISTING = /* @__PURE__ */ new Set());
   }
+  function statusLabel(status) {
+    const value = status?.trim().toLowerCase() || "unknown";
+    return ["online", "offline", "warning", "critical", "unknown"].includes(value) ? t(`dashboard_${value}`) : status || t("dashboard_unknown");
+  }
   function cidrHostCount(cidr) {
     const match = cidr.match(/^\d+\.\d+\.\d+\.\d+\/(\d+)$/);
     if (!match) return null;
@@ -250,6 +254,9 @@ var TracePulseDiscovery = (() => {
   }
   function applyPageLanguage(_lang) {
     window.refreshTopologyTexts?.();
+    for (const [id, key] of [["discovery-search", "discovery_search"], ["discovery-search-clear", "discovery_clear_search"], ["select-all", "discovery_select_visible"]]) {
+      el(id).setAttribute("aria-label", t(key));
+    }
     updateRegistrationRows();
     showRegistrationSummary();
   }
@@ -393,13 +400,14 @@ var TracePulseDiscovery = (() => {
     resultRows = /* @__PURE__ */ new Map();
     registrationSummary = null;
     el("register-result").style.display = "none";
+    el("discovery-search").value = "";
     const tbody = el("results-body");
     tbody.innerHTML = "";
     el("results-title").textContent = `${t("scan_results_label")} - ${devices.length} ${t("found")} (scanned ${scanned}/${total}, ${elapsed}s)`;
     if (devices.length === 0) tbody.innerHTML = `<tr><td colspan='5' class='empty'>${t("no_snmp_devices_found")}</td></tr>`;
     devices.forEach((device) => {
       const row = document.createElement("tr");
-      row.innerHTML = `<td><input type='checkbox' class='row-cb' aria-label="${esc(`${t("select_device")} ${device.ip}`)}"></td><td>${esc(device.ip)}</td><td>${esc(device.name || "")}</td><td><span class='${deviceStatusClass(device.status)}'>${esc(device.status || "unknown")}</span></td><td class='registration-cell'></td>`;
+      row.innerHTML = `<td><input type='checkbox' class='row-cb' aria-label="${esc(`${t("select_device")} ${device.ip}`)}"></td><td class='discovery-ip'>${esc(device.ip)}</td><td><span class='discovery-device-name' title="${esc(device.name || "")}">${esc(device.name || "")}</span></td><td><span class='discovery-status ${deviceStatusClass(device.status)}'>${esc(statusLabel(device.status))}</span></td><td class='registration-cell'></td>`;
       const checkbox = row.querySelector("input");
       checkbox.dataset.ip = device.ip;
       checkbox.onchange = updateRegisterBtn;
@@ -413,20 +421,34 @@ var TracePulseDiscovery = (() => {
   function updateRegisterBtn() {
     const selectable = [...resultRows.values()].filter((state) => !existingIps().has(state.device.ip));
     const count = selectable.filter((state) => state.checkbox.checked).length;
+    const hiddenCount = selectable.filter((state) => state.checkbox.checked && state.row.hidden).length;
+    const visible = selectable.filter((state) => !state.row.hidden);
+    const visibleCount = visible.filter((state) => state.checkbox.checked).length;
     el("register-action").style.display = count > 0 ? "flex" : "none";
-    el("select-count").textContent = count ? `${count} ${t("selected")}` : "";
+    el("select-count").textContent = count ? `${count} ${t("selected")}${hiddenCount ? ` ${t("discovery_hidden_selected").replace("{count}", String(hiddenCount))}` : ""}` : "";
     const button = el("register-btn");
     button.disabled = registrationBusy || count === 0;
     button.textContent = registrationBusy ? t("registering") : `${t("register")} (${count})`;
     const master = el("select-all");
-    master.disabled = registrationBusy || selectable.length === 0;
-    master.checked = selectable.length > 0 && count === selectable.length;
-    master.indeterminate = count > 0 && count < selectable.length;
+    master.disabled = registrationBusy || visible.length === 0;
+    master.checked = visible.length > 0 && visibleCount === visible.length;
+    master.indeterminate = visibleCount > 0 && visibleCount < visible.length;
   }
   function toggleAll(master) {
-    document.querySelectorAll(".row-cb:not(:disabled)").forEach((checkbox) => {
-      checkbox.checked = master.checked;
-    });
+    for (const state of resultRows.values()) if (!state.checkbox.disabled && !state.row.hidden) state.checkbox.checked = master.checked;
+    updateRegisterBtn();
+  }
+  function filterResults() {
+    const rawQuery = el("discovery-search").value;
+    const query = rawQuery.trim().toLocaleLowerCase();
+    let matches = 0;
+    for (const state of resultRows.values()) {
+      const values = [state.device.ip, state.device.name || "", state.device.status || "unknown", statusLabel(state.device.status), existingIps().has(state.device.ip) ? t("registered") : ""];
+      state.row.hidden = !!query && !values.some((value) => value.toLocaleLowerCase().includes(query));
+      if (!state.row.hidden) matches++;
+    }
+    el("discovery-search-clear").hidden = !rawQuery;
+    el("discovery-no-matches").hidden = !query || resultRows.size === 0 || matches > 0;
     updateRegisterBtn();
   }
   function updateRegistrationRows() {
@@ -434,6 +456,7 @@ var TracePulseDiscovery = (() => {
     for (const state of resultRows.values()) {
       const ip = state.device.ip;
       const registered = existingIps().has(ip);
+      state.row.querySelector(".discovery-status").textContent = statusLabel(state.device.status);
       state.checkbox.disabled = registered || registrationBusy;
       state.checkbox.setAttribute("aria-label", `${t("select_device")} ${ip}`);
       if (registered) {
@@ -474,7 +497,7 @@ var TracePulseDiscovery = (() => {
         }
       }
     }
-    updateRegisterBtn();
+    filterResults();
     document.querySelectorAll("#manual-box button").forEach((button) => {
       button.disabled = registrationBusy;
     });
@@ -604,6 +627,13 @@ var TracePulseDiscovery = (() => {
   window.updateHint = updateHint;
   window.updateRegisterBtn = updateRegisterBtn;
   window.applyPageLanguage = applyPageLanguage;
+  el("discovery-search").addEventListener("input", filterResults);
+  el("discovery-search-clear").addEventListener("click", () => {
+    const search = el("discovery-search");
+    search.value = "";
+    filterResults();
+    search.focus();
+  });
   var manualCommunity = document.getElementById("manual-community");
   manualCommunity?.parentElement?.insertAdjacentHTML("afterend", credentialFields("manual-snmp", false, false));
   for (const id of ["community", "manual-community"]) {

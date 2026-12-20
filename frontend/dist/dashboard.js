@@ -1460,9 +1460,99 @@ var TracePulseDashboard = (() => {
     };
   }
 
+  // frontend/src/shared/refresh-feedback.ts
+  var css = `
+.refresh-feedback-icon { display: inline-flex; flex: none; align-items: center; justify-content: center; }
+.refresh-feedback:not([data-refresh-icon-only]) .refresh-feedback-icon { margin-inline-end: .4em; }
+.refresh-feedback-icon svg { width: 1em; height: 1em; display: none; }
+.refresh-feedback[data-refresh-state="idle"] [data-refresh-icon="refresh"],
+.refresh-feedback[data-refresh-state="loading"] [data-refresh-icon="refresh"],
+.refresh-feedback[data-refresh-state="success"] [data-refresh-icon="success"],
+.refresh-feedback[data-refresh-state="error"] [data-refresh-icon="error"] { display: block; }
+.refresh-feedback[data-refresh-state="loading"] [data-refresh-icon="refresh"],
+.refresh-feedback.is-refreshing [data-refresh-icon="refresh"] { animation: refresh-feedback-spin .8s linear infinite; }
+.refresh-feedback[data-refresh-state="success"] { color: #6ee7b7 !important; border-color: #34d399 !important; }
+.refresh-feedback[data-refresh-state="error"] { color: #fca5a5 !important; border-color: #ef4444 !important; }
+html[data-theme="light"] .refresh-feedback[data-refresh-state="success"] { color: #047857 !important; }
+html[data-theme="light"] .refresh-feedback[data-refresh-state="error"] { color: #b91c1c !important; }
+.refresh-feedback-live { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+@keyframes refresh-feedback-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .refresh-feedback [data-refresh-icon="refresh"] { animation: none !important; } }
+`;
+  function createRefreshFeedback(button, onChange, iconOnly = false, announcements) {
+    if (!document.getElementById("refresh-feedback-styles")) {
+      const style = document.createElement("style");
+      style.id = "refresh-feedback-styles";
+      style.textContent = css;
+      document.head.append(style);
+    }
+    button.querySelector(":scope > i, :scope > svg")?.remove();
+    button.classList.add("refresh-feedback");
+    if (iconOnly) button.dataset.refreshIconOnly = "";
+    const icons = document.createElement("span");
+    icons.className = "refresh-feedback-icon";
+    icons.setAttribute("aria-hidden", "true");
+    for (const [name, path] of [
+      ["refresh", "M20 7v5h-5M4 17v-5h5M5.5 9a7 7 0 0 1 11.6-2L20 12M4 12l2.9 5a7 7 0 0 0 11.6-2"],
+      ["success", "M5 12l4 4L19 6"],
+      ["error", "M12 3 2 21h20L12 3zm0 6v5m0 3v1"]
+    ]) {
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("fill", "none");
+      svg.setAttribute("stroke", "currentColor");
+      svg.setAttribute("stroke-width", "2");
+      svg.dataset.refreshIcon = name;
+      const line = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      line.setAttribute("d", path);
+      svg.append(line);
+      icons.append(svg);
+    }
+    button.prepend(icons);
+    const live = document.createElement("span");
+    live.className = "refresh-feedback-live";
+    live.setAttribute("aria-live", "polite");
+    button.after(live);
+    let state = "idle", timer;
+    function translate() {
+      const ja = localStorage.getItem("tracepulse-lang") === "ja";
+      live.textContent = state !== "idle" && announcements?.[state] ? announcements[state]() : state === "loading" ? ja ? "\u66F4\u65B0\u4E2D" : "Refreshing" : state === "success" ? ja ? "\u66F4\u65B0\u5B8C\u4E86" : "Updated" : state === "error" ? ja ? "\u66F4\u65B0\u306B\u5931\u6557\u3057\u307E\u3057\u305F" : "Refresh failed" : "";
+    }
+    function setState(next) {
+      state = next;
+      button.dataset.refreshState = next;
+      button.setAttribute("aria-busy", String(next === "loading"));
+      translate();
+      onChange();
+    }
+    button.dataset.refreshState = state;
+    return {
+      get pending() {
+        return state === "loading";
+      },
+      translate,
+      async run(action) {
+        if (state === "loading") return;
+        window.clearTimeout(timer);
+        const started = performance.now();
+        setState("loading");
+        let success = false;
+        try {
+          success = await action();
+        } finally {
+          const remaining = Math.max(0, 400 - (performance.now() - started));
+          if (remaining) await new Promise((resolve) => window.setTimeout(resolve, remaining));
+          setState(success ? "success" : "error");
+          if (success) timer = window.setTimeout(() => setState("idle"), 1500);
+        }
+      }
+    };
+  }
+
   // frontend/src/pages/dashboard.ts
   var refreshText = initializeRefreshIndicator(document.getElementById("last-refreshed"), { animateSpinnerWithReducedMotion: true });
   var columns = ["ip", "display_name", "name", "tags", "status", "health_score", "last_seen"];
+  var statusFilters = ["all", "online", "warning", "critical", "offline", "unknown"];
   var storageKey2 = "tracepulse-dashboard-view";
   var saved = {};
   try {
@@ -1479,31 +1569,41 @@ var TracePulseDashboard = (() => {
   var deletingIps = /* @__PURE__ */ new Set();
   var selectedIds = /* @__PURE__ */ new Set();
   var searchQuery = typeof saved.search === "string" ? saved.search : "";
+  var statusFilter = statusFilters.find((status2) => status2 === saved.status) || "all";
   var filterConditions = validConditions(saved.conditions);
   var matchesFilters = () => true;
   var clearFilters = () => {
   };
   var refreshError = "";
   var refreshPending = false;
+  var lastRefreshed = /* @__PURE__ */ new Date();
+  var manualRefresh = document.getElementById("dashboard-refresh");
+  var refreshFeedback = manualRefresh ? createRefreshFeedback(manualRefresh, () => {
+    manualRefresh.disabled = refreshPending || !!refreshFeedback?.pending;
+  }) : null;
   function saveView() {
     try {
-      sessionStorage.setItem(storageKey2, JSON.stringify({ search: searchQuery, sort: sortColumn, ascending: sortAscending, conditions: filterConditions }));
+      sessionStorage.setItem(storageKey2, JSON.stringify({ search: searchQuery, sort: sortColumn, ascending: sortAscending, conditions: filterConditions, status: statusFilter }));
     } catch (error) {
       console.warn("Dashboard view state could not be saved", error);
     }
   }
   function visibleDevices() {
     const query = searchQuery.trim().toLocaleLowerCase();
-    return currentDevices().filter((device) => matchesFilters(device) && (!query || [device.ip, device.name, device.display_name, ...device.tags || []].some((value) => value?.toLocaleLowerCase().includes(query))));
+    return currentDevices().filter((device) => matchesFilters(device) && (statusFilter === "all" || (statusFilter === "unknown" ? !statusFilters.slice(1, -1).some((status2) => status2 === device.status) : device.status === statusFilter)) && (!query || [device.ip, device.name, device.display_name, ...device.tags || []].some((value) => value?.toLocaleLowerCase().includes(query))));
   }
   function renderSelection() {
     const count = document.getElementById("device-selection-count");
     if (count) count.textContent = `${selectedIds.size} ${metadataText("selected")}`;
+    const selection = document.getElementById("dashboard-selection");
+    if (selection) selection.hidden = selectedIds.size === 0;
     const button = document.getElementById("bulk-rename");
     if (button) {
       button.textContent = metadataText("bulk");
       button.disabled = selectedIds.size === 0;
     }
+    const clearSelection = document.getElementById("dashboard-clear-selection");
+    if (clearSelection) clearSelection.textContent = t("dashboard_clear_selection");
     const all = document.getElementById("select-visible-devices");
     const visible = visibleDevices().filter((device) => typeof device.id === "number");
     if (all) {
@@ -1515,6 +1615,21 @@ var TracePulseDashboard = (() => {
     if (search) {
       search.placeholder = metadataText("search");
       search.setAttribute("aria-label", metadataText("search"));
+    }
+    const clear = document.getElementById("device-search-clear");
+    if (clear) {
+      clear.hidden = !searchQuery;
+      clear.setAttribute("aria-label", t("dashboard_clear_search"));
+      clear.title = t("dashboard_clear_search");
+    }
+    const statusGroup = document.getElementById("dashboard-status-filter");
+    if (statusGroup) {
+      statusGroup.setAttribute("aria-label", t("status"));
+      statusGroup.querySelectorAll("button").forEach((button2) => {
+        const value = button2.dataset.statusFilter;
+        button2.textContent = t(value === "all" ? "dashboard_status_all" : `dashboard_${value}`);
+        button2.setAttribute("aria-pressed", String(value === statusFilter));
+      });
     }
   }
   function t(key) {
@@ -1549,15 +1664,58 @@ var TracePulseDashboard = (() => {
       element.innerHTML = "";
       return;
     }
-    const items = attention.map((device) => {
+    const severityRank = (device) => {
+      if (device.status === "offline") return 0;
+      if (device.status === "critical") return 1;
+      if (device.error_spike) return 2;
+      if (device.status === "warning") return 3;
+      return 4;
+    };
+    const sorted = [...attention].sort((a, b) => {
+      const rank = severityRank(a) - severityRank(b);
+      if (rank !== 0) return rank;
+      return deviceLabel(a).localeCompare(deviceLabel(b), void 0, { numeric: true, sensitivity: "base" });
+    });
+    const criticalCount = attention.filter((device) => device.status === "critical").length;
+    const offlineCount = attention.filter((device) => device.status === "offline").length;
+    const warningCount = attention.filter((device) => device.status === "warning").length;
+    const renderItems = (items) => items.map((device) => {
       const reasons = [];
       if (device.error_spike) reasons.push(t("error_spikes"));
       if (device.status === "offline") reasons.push(t("dashboard_offline"));
       else if (device.status === "critical") reasons.push(t("dashboard_critical"));
       else if (device.status === "warning") reasons.push(t("dashboard_warning"));
-      return `<li class='attention-item'><a href='/device/${encodeURIComponent(device.ip)}'>${esc(deviceLabel(device))}</a><span class='attention-reason'>${esc(reasons.join(" / "))}</span></li>`;
+      const kind = device.status === "offline" ? "offline" : device.status === "critical" ? "critical" : device.status === "warning" ? "warning" : "spike";
+      const label = kind === "critical" ? t("dashboard_critical") : kind === "offline" ? t("dashboard_offline") : kind === "warning" ? t("dashboard_warning") : t("error_spikes");
+      return `<li class='attention-item attention-${kind}'><span class='attention-dot' aria-hidden='true'></span><a href='/device/${encodeURIComponent(device.ip)}'>${esc(deviceLabel(device))}</a><span class='attention-reason'>${esc(label)}</span></li>`;
     }).join("");
-    element.innerHTML = `<h2>${t("attention_devices")}</h2><ul class='attention-list'>${items}</ul>`;
+    const chips = renderItems(sorted.slice(0, 18));
+    const overflow = sorted.length > 18;
+    const summary = [
+      criticalCount > 0 ? `<button type='button' class='attention-summary attention-summary-critical' data-attention-filter='critical'>${t("dashboard_critical")} ${criticalCount}</button>` : "",
+      offlineCount > 0 ? `<button type='button' class='attention-summary attention-summary-offline' data-attention-filter='offline'>${t("dashboard_offline")} ${offlineCount}</button>` : "",
+      warningCount > 0 ? `<button type='button' class='attention-summary attention-summary-warning' data-attention-filter='warning'>${t("dashboard_warning")} ${warningCount}</button>` : ""
+    ].join("");
+    element.innerHTML = `<div class='attention-heading'><h2>${t("attention_devices")}</h2><div class='attention-summary-list'>${summary}</div></div><ul class='attention-list'>${chips}</ul>${overflow ? `<button type='button' id='attention-toggle' class='attention-toggle' aria-expanded='false'>${t("dashboard_show_all")} ${sorted.length}</button>` : ""}`;
+    const toggle = document.getElementById("attention-toggle");
+    toggle?.addEventListener("click", () => {
+      const expanded = toggle.getAttribute("aria-expanded") === "true";
+      const list = element.querySelector(".attention-list");
+      if (list) list.innerHTML = renderItems(expanded ? sorted.slice(0, 18) : sorted);
+      toggle.setAttribute("aria-expanded", String(!expanded));
+      toggle.textContent = expanded ? `${t("dashboard_show_all")} ${sorted.length}` : t("dashboard_collapse");
+    });
+    element.querySelectorAll("[data-attention-filter]").forEach((button) => {
+      button.onclick = () => {
+        const status2 = button.dataset.attentionFilter;
+        if (!status2) return;
+        statusFilter = status2;
+        saveView();
+        renderTable();
+        syncSummarySelection();
+        document.getElementById("dashboard-status-filter")?.scrollIntoView({ block: "nearest" });
+      };
+    });
   }
   function renderTable() {
     const tbody = document.getElementById("dash-tbody");
@@ -1579,6 +1737,7 @@ var TracePulseDashboard = (() => {
         searchQuery = "";
         const search = document.getElementById("device-search");
         if (search) search.value = "";
+        statusFilter = "all";
         clearFilters();
         search?.focus();
       });
@@ -1652,8 +1811,38 @@ var TracePulseDashboard = (() => {
     });
     const element = document.getElementById("summary-cards");
     if (!element) return;
-    const spikeClass = spikes > 0 ? "card card-spike" : "card";
-    element.innerHTML = `<div class='card card-online'><div class='card-num'>${online}</div><div class='card-label'>${t("dashboard_online")}</div></div><div class='card card-warning'><div class='card-num'>${warning}</div><div class='card-label'>${t("dashboard_warning")}</div></div><div class='card card-offline'><div class='card-num'>${critical}</div><div class='card-label'>${t("dashboard_critical")}</div></div><div class='card card-offline'><div class='card-num'>${offline}</div><div class='card-label'>${t("dashboard_offline")}</div></div><div class='card'><div class='card-num'>${devices.length}</div><div class='card-label'>${t("total")}</div></div><div class='${spikeClass}'><div class='card-num'>${spikes}</div><div class='card-label'>${t("error_spikes")}</div></div>`;
+    const semanticCard = (kind, value, label, status2) => {
+      const active2 = value > 0;
+      const statusAttr = status2 ? ` data-kpi-status='${status2}' role='button' tabindex='0'` : "";
+      const dot = kind === "total" ? "" : `<span class='card-status-dot ${kind}-dot ${active2 ? "dot-active" : "dot-zero"}' aria-hidden='true'></span>`;
+      return `<div class='card card-${kind} ${active2 ? "is-active" : "is-zero"}'${statusAttr}><div class='card-num'>${value}</div><div class='card-label'>${dot}${label}</div></div>`;
+    };
+    element.innerHTML = semanticCard("total", devices.length, t("total"), "all") + semanticCard("online", online, t("dashboard_online"), "online") + semanticCard("warning", warning, t("dashboard_warning"), "warning") + semanticCard("critical", critical, t("dashboard_critical"), "critical") + semanticCard("offline", offline, t("dashboard_offline"), "offline") + semanticCard("spike", spikes, t("error_spikes"));
+    element.querySelectorAll("[data-kpi-status]").forEach((card) => {
+      const status2 = card.dataset.kpiStatus;
+      if (!status2) return;
+      const apply = () => {
+        statusFilter = status2;
+        saveView();
+        renderTable();
+        syncSummarySelection();
+      };
+      card.onclick = apply;
+      card.onkeydown = (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          apply();
+        }
+      };
+    });
+    syncSummarySelection();
+  }
+  function syncSummarySelection() {
+    document.querySelectorAll("#summary-cards [data-kpi-status]").forEach((card) => {
+      const selected = card.dataset.kpiStatus === statusFilter;
+      card.classList.toggle("is-selected", selected);
+      card.setAttribute("aria-pressed", String(selected));
+    });
   }
   function unregisterDevice(encodedIp, encodedName) {
     const ip = decodeURIComponent(encodedIp || "");
@@ -1675,13 +1864,29 @@ ${ip}${name ? ` (${name})` : ""}`)) return;
     });
   }
   function updateLastRefreshed() {
-    if (refreshText) refreshText.textContent = `${t("updated")}: ${formatTracePulseClock(/* @__PURE__ */ new Date())}`;
+    if (refreshText) refreshText.textContent = `${t("dashboard_devices_updated")}: ${formatTracePulseClock(lastRefreshed)}`;
   }
   function initializeManagement() {
     const table = document.getElementById("dash-table");
     if (!table || document.getElementById("device-search")) return;
     const toolbar = document.createElement("div");
     toolbar.className = "device-toolbar";
+    const statusGroup = document.createElement("div");
+    statusGroup.id = "dashboard-status-filter";
+    statusGroup.className = "dashboard-status-filter";
+    statusGroup.setAttribute("role", "group");
+    for (const status2 of statusFilters) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.statusFilter = status2;
+      button.onclick = () => {
+        statusFilter = status2;
+        saveView();
+        renderTable();
+        syncSummarySelection();
+      };
+      statusGroup.append(button);
+    }
     const search = document.createElement("input");
     search.id = "device-search";
     search.type = "search";
@@ -1691,16 +1896,48 @@ ${ip}${name ? ` (${name})` : ""}`)) return;
       saveView();
       renderTable();
     };
+    const searchContainer = document.createElement("div");
+    searchContainer.className = "dashboard-search";
+    const searchIcon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    searchIcon.setAttribute("class", "dashboard-search-icon");
+    searchIcon.setAttribute("viewBox", "0 0 24 24");
+    searchIcon.setAttribute("aria-hidden", "true");
+    searchIcon.innerHTML = '<circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="m16 16 4 4" fill="none" stroke="currentColor" stroke-width="2"/>';
+    const clear = document.createElement("button");
+    clear.id = "device-search-clear";
+    clear.className = "dashboard-search-clear";
+    clear.type = "button";
+    clear.textContent = "\xD7";
+    clear.onclick = () => {
+      search.value = "";
+      search.dispatchEvent(new Event("input"));
+      search.focus();
+    };
+    searchContainer.append(searchIcon, search, clear);
+    const selection = document.createElement("div");
+    selection.id = "dashboard-selection";
+    selection.hidden = true;
     const count = document.createElement("span");
     count.id = "device-selection-count";
     count.setAttribute("aria-live", "polite");
     const rename = document.createElement("button");
     rename.id = "bulk-rename";
+    rename.type = "button";
+    rename.className = "device-action-button";
     rename.onclick = () => bulkActions([...selectedIds].flatMap((id) => {
       const device = currentDevices().find((item) => item.id === id);
       return device ? [device] : [];
     }), refresh);
-    toolbar.append(search, count, rename);
+    const clearSelection = document.createElement("button");
+    clearSelection.id = "dashboard-clear-selection";
+    clearSelection.type = "button";
+    clearSelection.className = "device-action-button";
+    clearSelection.onclick = () => {
+      selectedIds.clear();
+      renderTable();
+    };
+    toolbar.append(statusGroup, searchContainer);
+    selection.append(count, rename, clearSelection);
     const error = document.createElement("p");
     error.id = "device-load-error";
     error.setAttribute("role", "alert");
@@ -1711,7 +1948,7 @@ ${ip}${name ? ` (${name})` : ""}`)) return;
     retry.hidden = true;
     retry.onclick = refresh;
     toolbar.append(retry);
-    table.parentElement.before(toolbar);
+    table.parentElement.before(toolbar, selection);
     const filters = initializeDeviceFilters(toolbar, (conditions) => {
       filterConditions = conditions;
       saveView();
@@ -1734,27 +1971,29 @@ ${ip}${name ? ` (${name})` : ""}`)) return;
     header.append(all);
     table.querySelector("thead tr").prepend(header);
   }
-  function refresh() {
-    if (refreshPending) return;
+  async function refreshData() {
+    if (refreshPending) return false;
     refreshPending = true;
+    if (manualRefresh) manualRefresh.disabled = true;
     const retry = document.getElementById("device-load-retry");
     if (retry) retry.disabled = true;
     const stopProgress = showRefreshIndicator();
-    fetch("/api/devices").then(async (response) => {
+    try {
+      const response = await fetch("/api/devices");
       const data = await response.json();
       if (!response.ok || !Array.isArray(data)) throw new Error(!Array.isArray(data) ? data.error || "Device request failed" : "Device request failed");
-      return data;
-    }).then((devices) => {
-      window.DEVICES = devices;
+      window.DEVICES = data;
       const error = document.getElementById("device-load-error");
       if (error) error.textContent = "";
       refreshError = "";
       if (retry) retry.hidden = true;
       renderTable();
-      renderSummary(devices);
-      renderAttention(devices);
+      renderSummary(data);
+      renderAttention(data);
+      lastRefreshed = /* @__PURE__ */ new Date();
       updateLastRefreshed();
-    }).catch((error) => {
+      return true;
+    } catch (error) {
       const message = document.getElementById("device-load-error");
       refreshError = String(error);
       if (message) message.textContent = `${t("dashboard_refresh_failed")} ${refreshError}`;
@@ -1763,12 +2002,20 @@ ${ip}${name ? ` (${name})` : ""}`)) return;
         retry.hidden = false;
       }
       console.warn("refresh failed", error);
-    }).finally(() => {
+      return false;
+    } finally {
       refreshPending = false;
+      if (manualRefresh) manualRefresh.disabled = !!refreshFeedback?.pending;
       if (retry) retry.disabled = false;
       stopProgress();
-    });
+    }
   }
+  function refresh() {
+    void refreshData();
+  }
+  manualRefresh?.addEventListener("click", () => {
+    void refreshFeedback?.run(refreshData);
+  });
   window.renderTable = renderTable;
   window.renderSummary = renderSummary;
   window.refreshDashboard = refresh;
@@ -1786,6 +2033,8 @@ ${ip}${name ? ` (${name})` : ""}`)) return;
     renderTable();
     renderSummary();
     renderAttention();
+    updateLastRefreshed();
+    refreshFeedback?.translate();
     const error = document.getElementById("device-load-error");
     const retry = document.getElementById("device-load-retry");
     if (error && refreshError) error.textContent = `${t("dashboard_refresh_failed")} ${refreshError}`;

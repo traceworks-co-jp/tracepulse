@@ -1,5 +1,6 @@
 import { esc as escapeHtml } from "../shared/escape";
 import { fmtTime } from "../shared/format";
+import { createRefreshFeedback } from "../shared/refresh-feedback";
 
 interface AlertHistoryItem {
     id: number;
@@ -46,6 +47,14 @@ if (root) {
     let error = "";
     let message = "";
     let requestSequence = 0;
+    let lastRefreshed: Date | null = null, focusSearchAfterLoad = false;
+    const refreshBar = document.createElement("div"), refreshed = document.createElement("span"), refresh = document.createElement("button"), refreshLabel = document.createElement("span");
+    refreshBar.className = "alerts-refresh-bar"; refreshed.className = "alerts-last-refreshed"; refresh.id = "alerts-refresh"; refresh.type = "button";
+    refresh.className = "btn btn-secondary"; refresh.append(refreshLabel); refreshBar.append(refreshed, refresh);
+    const title = root.parentElement?.querySelector<HTMLHeadingElement>(":scope > h1");
+    if (title) { const header = document.createElement("header"); header.className = "alerts-page-header"; title.before(header); header.append(title, refreshBar); }
+    else root.before(refreshBar);
+    const feedback = createRefreshFeedback(refresh, () => { refresh.disabled = loading || busy || feedback.pending; });
 
     const t = (key: string): string => typeof window.t === "function" ? window.t(key) : key;
     const tx = (key: string): string => escapeHtml(t(key));
@@ -117,18 +126,18 @@ if (root) {
             const status = item.acknowledged_at
                 ? `<span class="alert-acknowledged">${tx("alerts_acknowledged")}</span>`
                 : document.body.dataset.role === "viewer"
-                    ? `<span>${tx("alerts_status_unacknowledged")}</span>`
-                    : `<button class="btn btn-secondary alerts-ack-button" type="button" data-alert-ack="${item.id}" ${busy || loading ? "disabled" : ""}><span class="alerts-ack-icon" aria-hidden="true">✓</span>${tx("alerts_acknowledge")}</button>`;
+                    ? `<span class="alert-pending">${tx("alerts_status_unacknowledged")}</span>`
+                    : `<span class="alert-pending">${tx("alerts_status_unacknowledged")}</span> <button class="btn btn-secondary alerts-ack-button" type="button" data-alert-ack="${item.id}" ${busy || loading ? "disabled" : ""}><span class="alerts-ack-icon" aria-hidden="true">✓</span>${tx("alerts_acknowledge")}</button>`;
             const acknowledgedAt = item.acknowledged_at
                 ? `<time class="alerts-acknowledged-time" datetime="${escapeHtml(item.acknowledged_at)}">${escapeHtml(fmtTime(item.acknowledged_at))}</time>`
                 : "-";
             return `<tr class="${item.acknowledged_at ? "alert-acknowledged-row" : "alert-unacknowledged"}">
                 <td class="alerts-time-cell"><time datetime="${escapeHtml(item.created_at)}">${escapeHtml(fmtTime(item.created_at))}</time></td>
-                <td class="alerts-device-cell"><a href="/device/${escapeHtml(encodeURIComponent(item.device_ip))}">${escapeHtml(item.device_name)}</a></td>
+                <td class="alerts-device-cell" title="${escapeHtml(item.device_name)}"><a href="/device/${escapeHtml(encodeURIComponent(item.device_ip))}">${escapeHtml(item.device_name)}</a></td>
                 <td class="alerts-ip-cell">${escapeHtml(item.device_ip)}</td>
                 <td class="alerts-type-cell"><span>${escapeHtml(typeLabel(item.alert_type))}</span></td>
                 <td><span class="alert-severity sev-${severity}">${escapeHtml(severityLabel)}</span></td>
-                <td class="alerts-details-cell">${escapeHtml(item.details)}</td>
+                <td class="alerts-details-cell" title="${escapeHtml(item.details)}">${escapeHtml(item.details)}</td>
                 <td class="alerts-status-cell">${status}</td>
                 <td class="alerts-acknowledged-at-cell">${acknowledgedAt}</td>
             </tr>`;
@@ -137,6 +146,12 @@ if (root) {
 
     const render = (): void => {
         if (!root) return;
+        const ja = localStorage.getItem("tracepulse-lang") === "ja";
+        refreshLabel.textContent = ja ? "更新" : "Refresh";
+        refresh.title = ja ? "最新の収集データを再読み込み" : "Reload latest collected data";
+        refresh.disabled = loading || busy || feedback.pending;
+        refreshed.textContent = lastRefreshed ? `${ja ? "最終取得" : "Updated"}: ${lastRefreshed.toLocaleTimeString(ja ? "ja-JP" : "en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}` : "";
+        feedback.translate();
         const total = result?.total || 0;
         const unacknowledged = result?.unacknowledged_count || 0;
         const first = total === 0 ? 0 : offset + 1;
@@ -157,18 +172,24 @@ if (root) {
                 </div>
             </div>
             <form class="alerts-filter-form" id="alerts-filter-form">
-                <div class="alerts-filter-field"><label for="alerts-query">${tx("alerts_search")}</label><input id="alerts-query" name="q" type="search" value="${escapeHtml(filters.q)}" placeholder="${tx("alerts_search_placeholder")}"></div>
+                <div class="alerts-filter-field"><label for="alerts-query">${tx("alerts_search")}</label><div class="alerts-search">
+                    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 21l-4.4-4.4M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0"></path></svg>
+                    <input id="alerts-query" name="q" type="search" value="${escapeHtml(filters.q)}" placeholder="${tx("alerts_search_placeholder")}">
+                    <button class="alerts-search-clear" type="button" aria-label="${ja ? "検索をクリア" : "Clear search"}" ${filters.q ? "" : "hidden"}>×</button></div></div>
                 <div class="alerts-filter-field"><label for="alerts-severity">${tx("alerts_severity")}</label><select id="alerts-severity" name="severity">
                     <option value="" ${filters.severity === "" ? "selected" : ""}>${tx("alerts_severity_all")}</option>
                     <option value="critical" ${filters.severity === "critical" ? "selected" : ""}>${tx("alerts_severity_critical")}</option>
                     <option value="warning" ${filters.severity === "warning" ? "selected" : ""}>${tx("alerts_severity_warning")}</option>
                     <option value="info" ${filters.severity === "info" ? "selected" : ""}>${tx("alerts_severity_info")}</option>
                 </select></div>
-                <div class="alerts-filter-field"><label for="alerts-status">${tx("alerts_status")}</label><select id="alerts-status" name="status">
-                    <option value="all" ${filters.status === "all" ? "selected" : ""}>${tx("alerts_status_all")}</option>
-                    <option value="unacknowledged" ${filters.status === "unacknowledged" ? "selected" : ""}>${tx("alerts_status_unacknowledged")}</option>
-                    <option value="acknowledged" ${filters.status === "acknowledged" ? "selected" : ""}>${tx("alerts_status_acknowledged")}</option>
-                </select></div>
+                <div class="alerts-filter-field"><span class="alerts-filter-caption">${tx("alerts_status")}</span>
+                    <div class="alerts-status-filters" role="group" aria-label="${tx("alerts_status")}">
+                        <input id="alerts-status" name="status" type="hidden" value="${escapeHtml(filters.status)}">
+                        ${(["all", "unacknowledged", "acknowledged"] as const).map(value =>
+                            `<button type="button" data-alert-status="${value}" aria-pressed="${filters.status === value}">${tx(`alerts_status_${value}`)}</button>`
+                        ).join("")}
+                    </div>
+                </div>
                 <div class="alerts-filter-field"><label for="alerts-days">${tx("alerts_period")}</label><select id="alerts-days" name="days">
                     <option value="" ${filters.days === "" ? "selected" : ""}>${tx("alerts_period_all")}</option>
                     <option value="1" ${filters.days === "1" ? "selected" : ""}>${tx("alerts_period_24h")}</option>
@@ -226,7 +247,21 @@ if (root) {
             message = "";
             void load();
         });
-        root.querySelector<HTMLSelectElement>("#alerts-status")?.addEventListener("change", () => root.querySelector<HTMLFormElement>("#alerts-filter-form")?.requestSubmit());
+        const search = root.querySelector<HTMLInputElement>("#alerts-query"), clearSearch = root.querySelector<HTMLButtonElement>(".alerts-search-clear");
+        search?.addEventListener("input", () => { if (clearSearch) clearSearch.hidden = !search.value; });
+        clearSearch?.addEventListener("click", () => {
+            if (!search) return;
+            search.value = ""; clearSearch.hidden = true;
+            focusSearchAfterLoad = true;
+            root.querySelector<HTMLFormElement>("#alerts-filter-form")?.requestSubmit();
+            root.querySelector<HTMLInputElement>("#alerts-query")?.focus();
+        });
+        root.querySelectorAll<HTMLButtonElement>("[data-alert-status]").forEach(button => button.addEventListener("click", () => {
+            const input = root.querySelector<HTMLInputElement>("#alerts-status");
+            if (!input) return;
+            input.value = button.dataset.alertStatus || "all";
+            root.querySelector<HTMLFormElement>("#alerts-filter-form")?.requestSubmit();
+        }));
         root.querySelector<HTMLSelectElement>("#alerts-severity")?.addEventListener("change", () => root.querySelector<HTMLFormElement>("#alerts-filter-form")?.requestSubmit());
         root.querySelector<HTMLSelectElement>("#alerts-days")?.addEventListener("change", () => root.querySelector<HTMLFormElement>("#alerts-filter-form")?.requestSubmit());
         root.querySelector<HTMLButtonElement>("#alerts-clear-filters")?.addEventListener("click", () => {
@@ -273,14 +308,15 @@ if (root) {
         });
     };
 
-    async function load(): Promise<void> {
+    async function load(): Promise<boolean> {
         const sequence = ++requestSequence;
+        let applied = false;
         loading = true;
         error = "";
         render();
         try {
             let next = await fetchPage();
-            if (sequence !== requestSequence) return;
+            if (sequence !== requestSequence) return false;
             if (offset > 0 && offset >= next.total && next.total > 0) {
                 offset = Math.floor((next.total - 1) / limit) * limit;
                 next = await fetchPage();
@@ -291,6 +327,8 @@ if (root) {
             if (sequence === requestSequence) {
                 result = next;
                 emptyState = nextEmptyState;
+                lastRefreshed = new Date();
+                applied = true;
             }
         } catch (failure) {
             if (sequence === requestSequence) error = String(failure);
@@ -298,7 +336,9 @@ if (root) {
             if (sequence === requestSequence) {
                 loading = false;
                 render();
+                if (focusSearchAfterLoad) { root?.querySelector<HTMLInputElement>("#alerts-query")?.focus(); focusSearchAfterLoad = false; }
             }
+            return applied;
         }
     }
 
@@ -326,6 +366,7 @@ if (root) {
             const nextEmptyState = await classifyEmpty(next);
             result = next;
             emptyState = nextEmptyState;
+            lastRefreshed = new Date();
         } catch (failure) {
             error = String(failure);
         } finally {
@@ -353,6 +394,7 @@ if (root) {
             const nextEmptyState = await classifyEmpty(next);
             result = next;
             emptyState = nextEmptyState;
+            lastRefreshed = new Date();
         } catch (failure) {
             error = String(failure);
         } finally {
@@ -413,6 +455,7 @@ if (root) {
 
     window.addEventListener("tracepulse-language-change", render);
     window.addEventListener("tracepulse-role-change", render);
+    refresh.addEventListener("click", () => { if (!loading && !busy) void feedback.run(load); });
     render();
     void load();
 }

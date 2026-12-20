@@ -45,6 +45,13 @@ for (const [width, language, theme] of [[1280, "en", "light"], [1280, "ja", "dar
         await expect(setup.row(0).locator(".badge-registered")).toHaveText(language === "ja" ? "登録済み" : "Registered");
         await expect(setup.row(0).locator("input")).toBeDisabled();
         await expect(page.locator(".register-device")).toHaveCount(4);
+        const rowHeight = await setup.row(1).evaluate(row => row.getBoundingClientRect().height);
+        expect(rowHeight).toBeGreaterThanOrEqual(36);
+        expect(rowHeight).toBeLessThanOrEqual(42);
+        await expect(setup.row(1).locator(".discovery-ip")).toHaveText(setup.devices[1].ip);
+        await expect(setup.row(1).locator(".discovery-status")).toHaveText(language === "ja" ? "正常" : "Online");
+        await setup.row(1).locator(".register-device").focus();
+        await expect(setup.row(1).locator(".register-device")).toHaveCSS("opacity", "1");
         await page.locator("#select-all").check();
         await page.locator("#community").fill("changed-after-scan-secret");
         const originalButton = await setup.row(1).locator(".register-device").elementHandle();
@@ -106,6 +113,37 @@ for (const [width, language, theme] of [[1280, "en", "light"], [1280, "ja", "dar
         await expect(setup.row(4).locator(".badge-registered")).toHaveText(language === "ja" ? "Registered" : "登録済み");
     });
 }
+
+test("discovery search preserves selection and limits select-all to visible results", async ({ page }) => {
+    await page.addInitScript(() => { localStorage.setItem("tracepulse-onboarding-v1", "done"); localStorage.setItem("tracepulse-lang", "en"); });
+    const setup = await registrationFixture(page);
+    await setup.row(1).locator("input").check();
+    const search = page.locator("#discovery-search");
+    await search.fill("registration-3");
+    await expect(setup.row(1)).toBeHidden();
+    await expect(setup.row(2)).toBeVisible();
+    await expect(page.locator("#select-count")).toContainText("1 outside the filter");
+    await page.locator("#select-all").check();
+    await expect(setup.row(2).locator("input")).toBeChecked();
+    await expect(page.locator("#select-count")).toContainText("2 selected");
+    await page.locator("#register-btn").click();
+    await expect.poll(() => setup.payloads.length).toBe(1);
+    expect(setup.payloads[0].map(device => device.ip)).toEqual([setup.devices[1].ip, setup.devices[2].ip]);
+    setup.reply({ json: { registered: [], skipped: [], errors: setup.devices.slice(1, 3).map(device => `${device.ip}: failed`) } });
+    await expect(setup.row(2).getByRole("alert")).toBeVisible();
+    await search.fill("no-match");
+    await expect(page.locator("#discovery-no-matches")).toBeVisible();
+    await expect(page.locator("#select-all")).toBeDisabled();
+    await page.getByRole("button", { name: "Clear search" }).click();
+    await expect(search).toBeFocused();
+    await expect(setup.row(1).locator("input")).toBeChecked();
+    await expect(setup.row(2).locator("input")).toBeChecked();
+    await expect(page.locator("#select-all")).toHaveJSProperty("indeterminate", true);
+    await page.locator("#lang-select").selectOption("ja");
+    await expect(setup.row(1).locator(".discovery-status")).toHaveText("正常");
+    await expect(search).toHaveAttribute("aria-label", "IP・機器名・状態でスキャン結果を検索");
+    await expect(page.locator("#select-all")).toHaveAttribute("aria-label", "表示中の機器をすべて選択");
+});
 
 test("discovery registration ignores stale row failures after rescan and keeps scan credentials", async ({ page }) => {
     await page.addInitScript(() => { localStorage.setItem("tracepulse-onboarding-v1", "done"); localStorage.setItem("tracepulse-lang", "en"); });
@@ -452,6 +490,107 @@ test("dashboard refresh uses an inline indicator without moving the table", asyn
     await expect(page.locator(".refresh-top")).toHaveCount(0);
     expect(await spinnerElement.evaluate(element => (element as HTMLElement).style.transform)).toBe("");
     expect(await table.evaluate(element => element.getBoundingClientRect().top)).toBe(before);
+});
+
+test("dashboard manual refresh and contextual search preserve data on failure", async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem("tracepulse-onboarding-v1", "done"));
+    let fail = false;
+    const devices = [{ id: 1, ip: "192.0.2.1", name: "switch-one", status: "online" }];
+    await page.route("**/api/devices", route => route.fulfill(fail
+        ? { status: 503, json: { error: "fixture unavailable" } } : { json: devices }));
+    await page.goto("/");
+    const refresh = page.locator("#dashboard-refresh");
+    const before = await page.locator("#last-refreshed").innerText();
+    await page.waitForTimeout(1100);
+    await refresh.click();
+    await expect(refresh).toHaveAttribute("data-refresh-state", "loading");
+    await expect(refresh).toBeDisabled();
+    await expect(refresh).toHaveAttribute("data-refresh-state", "success");
+    await expect(page.locator("#last-refreshed")).not.toHaveText(before);
+    await expect(page.locator("#dash-tbody")).toContainText("192.0.2.1");
+    const rowHeight = (await page.locator("#dash-tbody tr").first().boundingBox())!.height;
+    expect(rowHeight).toBeGreaterThanOrEqual(36);
+    expect(rowHeight).toBeLessThanOrEqual(42);
+    await expect(page.locator("#dashboard-selection")).toBeHidden();
+    await page.locator("#dash-tbody input[type=checkbox]").first().check();
+    await expect(page.locator("#dashboard-selection")).toBeVisible();
+    await page.locator("#device-search").fill("not-present");
+    await page.locator("#device-search-clear").click();
+    await expect(page.locator("#device-search")).toHaveValue("");
+    await expect(page.locator("#device-search")).toBeFocused();
+    fail = true;
+    await refresh.click();
+    await expect(refresh).toHaveAttribute("data-refresh-state", "error");
+    await expect(page.locator("#device-load-error")).toContainText("fixture unavailable");
+    await expect(page.locator("#dash-tbody")).toContainText("192.0.2.1");
+    await expect(page.locator("#dashboard-selection")).toBeVisible();
+    await page.locator("#dashboard-clear-selection").click();
+    await expect(page.locator("#dashboard-selection")).toBeHidden();
+});
+
+test("dashboard attention panel prioritizes critical devices and sorts names naturally", async ({ page }) => {
+    await page.addInitScript(() => {
+        localStorage.setItem("tracepulse-onboarding-v1", "done");
+        localStorage.setItem("tracepulse-lang", "ja");
+    });
+    await page.route("**/api/devices", route => route.fulfill({ json: [
+        { id: 1, ip: "192.0.2.37", name: "CISCO-C2960X-37", status: "critical" },
+        { id: 2, ip: "192.0.2.21", name: "CISCO-C2960X-21", status: "critical" },
+        { id: 3, ip: "192.0.2.42", name: "CISCO-C2960X-42", status: "warning" },
+        { id: 4, ip: "192.0.2.5", name: "CISCO-C2960X-05", status: "warning" },
+    ] }));
+    await page.goto("/");
+    await page.evaluate(() => window.refreshDashboard?.());
+    const panel = page.locator("#device-attention");
+    await expect(panel).toBeVisible();
+    await expect(panel.locator("h2")).toContainText("異常・警告のある機器");
+    const names = await panel.locator(".attention-item").evaluateAll(nodes => nodes.map(node => node.textContent || ""));
+    expect(names[0]).toContain("CISCO-C2960X-21");
+    expect(names[1]).toContain("CISCO-C2960X-37");
+    await expect(panel.locator(".attention-critical").first()).toHaveCSS("border-top-color", "rgba(244, 63, 94, 0.45)");
+    await expect(panel.locator(".attention-warning").first()).toBeVisible();
+    await expect(page.locator("#dashboard-refresh")).toHaveCSS("height", "32px");
+});
+
+test("dashboard status filters combine with search, selection and print", async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem("tracepulse-onboarding-v1", "done"));
+    await page.route("**/api/devices", route => route.fulfill({ json: [
+        { id: 1, ip: "192.0.2.1", name: "online-switch", status: "online" },
+        { id: 2, ip: "192.0.2.2", name: "warn-switch", status: "warning" },
+        { id: 3, ip: "192.0.2.3", name: "unknown-switch", status: null },
+    ] }));
+    await page.goto("/");
+    await page.evaluate(() => window.refreshDashboard?.());
+    await expect(page.locator("#dash-tbody tr")).toHaveCount(3);
+    await expect(page.locator("#summary-cards .card")).toHaveCount(6);
+    await expect(page.locator("#summary-cards .card").nth(0)).toContainText("3");
+    await expect(page.locator("#summary-cards .card").nth(1)).toContainText("1");
+    await expect(page.locator("#summary-cards .card").nth(2)).toContainText("1");
+    await expect(page.locator("#summary-cards .card").nth(3)).toHaveClass(/is-zero/);
+    await expect(page.locator("#summary-cards .card").nth(4)).toHaveClass(/is-zero/);
+    await expect(page.locator("#summary-cards .card").nth(5)).toHaveClass(/is-zero/);
+    await page.locator("[data-status-filter=warning]").click();
+    await expect(page.locator("#dash-tbody tr")).toHaveCount(1);
+    await expect(page.locator("#dash-tbody")).toContainText("warn-switch");
+    await page.locator("#select-visible-devices").check();
+    await expect(page.locator("#device-selection-count")).toContainText("1");
+    await page.locator("#device-search").fill("no-match");
+    await page.locator("#dashboard-clear-filters").click();
+    await expect(page.locator("[data-status-filter=all]")).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator("#dash-tbody tr")).toHaveCount(3);
+    await page.locator("[data-status-filter=unknown]").click();
+    await expect(page.locator("#dash-tbody")).toContainText("unknown-switch");
+    await expect(page.locator("#dash-tbody tr")).toHaveCount(1);
+    await page.reload();
+    await page.evaluate(() => window.refreshDashboard?.());
+    await expect(page.locator("[data-status-filter=unknown]")).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator("#dash-tbody")).toContainText("unknown-switch");
+    await page.setViewportSize({ width: 794, height: 1123 });
+    await page.emulateMedia({ media: "print" });
+    await expect(page.locator("#dashboard-status-filter")).toBeHidden();
+    await expect(page.locator("#dash-table")).toBeVisible();
+    expect(await page.locator(".dashboard-table-scroll").evaluate(node => getComputedStyle(node).overflowX)).toBe("visible");
+    expect((await page.locator("#dash-table").boundingBox())!.width).toBeLessThanOrEqual(794);
 });
 
 for (const [width, language, theme] of [[1280, "en", "light"], [375, "ja", "dark"]] as const) {
@@ -1392,7 +1531,18 @@ test("interface diagnostic badges reject untrusted status values", async ({ page
 
 test("Community settings expose standard notification destinations", async ({ page, request }) => {
     await page.goto("/settings");
+    await page.locator("[data-settings-tab-button='notifications']").click();
     await expect(page.locator(".destination-grid")).toBeVisible();
+    for (const language of ["ja", "en"]) {
+        await page.evaluate(value => window.applyLanguage?.(value), language);
+        await expect(page.locator(".destination-card").first()).toContainText(language === "ja" ? "無効" : "Disabled");
+        await expect(page.locator(".destination-card")).toHaveCount(5);
+        await expect(page.locator("#smtp_starttls")).toBeHidden();
+        await page.locator("#smtp_enabled").check();
+        await expect(page.locator("#smtp_starttls")).toBeVisible();
+        await page.locator("#smtp_enabled").uncheck();
+        await expect(page.locator("#smtp_starttls")).toBeHidden();
+    }
     await expect(page.locator("script[src='/static/js/notifications.js']")).toHaveCount(1);
     expect((await request.get("/static/js/notifications.js")).status()).toBe(200);
     const response = await request.get("/api/notifications");
@@ -1500,6 +1650,76 @@ test("metric settings use percentages and validate Warning before saving", async
     await page.evaluate(() => window.setLanguage?.("ja"));
     await expect(page.getByRole("heading", { name: "ヘルススコア（表示専用）" })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy();
+});
+
+test("monitoring settings reload protects edits and reports errors", async ({ page }) => {
+    await page.addInitScript(() => { localStorage.setItem("tracepulse-onboarding-v1", "done"); localStorage.setItem("tracepulse-lang", "en"); });
+    let requests = 0;
+    let release: (() => void) | undefined;
+    let delay = false;
+    let fail = false;
+    await page.route("**/api/settings", async route => {
+        if (route.request().method() === "POST") return route.fulfill({ json: { ok: true } });
+        requests++;
+        if (delay) await new Promise<void>(resolve => { release = resolve; });
+        if (fail) return route.fulfill({ status: 503, json: { error: "unavailable" } });
+        return route.fulfill({ json: {
+            polling: { interval_seconds: 45 }, display: { timezone: "utc" }, retention: { history_days: 14 },
+            alert: { error_rate_threshold: 0.05, spike_threshold: 10, health_warning_threshold: 80, health_critical_threshold: 60,
+                cpu: { warning: 77, critical: 88 }, memory: { warning: 80, critical: 90 },
+                bandwidth: { warning: 80, critical: 90 }, error_rate: { warning: 5, critical: 10 } },
+        } });
+    });
+    await page.goto("/settings");
+    const refresh = page.locator("#settings-refresh");
+    const interval = page.locator("#interval");
+    await interval.fill("60");
+    page.once("dialog", dialog => dialog.dismiss());
+    await refresh.click();
+    expect(requests).toBe(0);
+    await expect(interval).toHaveValue("60");
+    delay = true;
+    page.once("dialog", dialog => dialog.accept());
+    await refresh.click();
+    await expect(refresh).toHaveAttribute("data-refresh-state", "loading");
+    await expect(page.locator("#settings-save")).toBeDisabled();
+    await expect.poll(() => typeof release).toBe("function");
+    await interval.fill("65");
+    release!();
+    await expect(refresh).toHaveAttribute("data-refresh-state", "error");
+    await expect(interval).toHaveValue("65");
+    await expect(page.locator("#toast-err")).toContainText("Your edits were kept");
+    delay = false;
+    page.once("dialog", dialog => dialog.accept());
+    await refresh.click();
+    await expect(refresh).toHaveAttribute("data-refresh-state", "success");
+    await expect(interval).toHaveValue("45");
+    await expect(page.locator("#cpu_warning")).toHaveValue("77");
+    await expect(page.locator("#settings-last-refreshed")).toContainText("Monitoring settings loaded");
+    await interval.fill("50");
+    await page.locator("#settings-save").click();
+    await expect(page.locator("#toast-ok")).toBeVisible();
+    let unexpectedDialog = false;
+    const rejectUnexpectedDialog = async (dialog: import("@playwright/test").Dialog): Promise<void> => { unexpectedDialog = true; await dialog.dismiss(); };
+    page.on("dialog", rejectUnexpectedDialog);
+    await refresh.click();
+    await expect(refresh).toHaveAttribute("data-refresh-state", "success");
+    page.off("dialog", rejectUnexpectedDialog);
+    expect(unexpectedDialog).toBe(false);
+    fail = true;
+    await refresh.click();
+    await expect(refresh).toHaveAttribute("data-refresh-state", "error");
+    await expect(interval).toHaveValue("45");
+    await expect(page.locator("#toast-err")).toContainText("Could not reload");
+    await page.evaluate(() => window.setLanguage?.("ja"));
+    await expect(refresh).toContainText("監視設定を再読み込み");
+    await expect(page.locator("#settings-last-refreshed")).toContainText("監視設定の取得");
+    await page.setViewportSize({ width: 375, height: 900 });
+    for (const theme of ["dark", "light"]) {
+        await page.locator("#theme-select").selectOption(theme);
+        await expect(refresh).toBeVisible();
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    }
 });
 
 test("dashboard health score remains separate from metric alarm status", async ({ page }) => {

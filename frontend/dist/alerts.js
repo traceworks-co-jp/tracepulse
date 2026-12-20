@@ -40,6 +40,95 @@
     return Number.isNaN(date.getTime()) ? String(iso) : formatTracePulseTime(date);
   }
 
+  // frontend/src/shared/refresh-feedback.ts
+  var css = `
+.refresh-feedback-icon { display: inline-flex; flex: none; align-items: center; justify-content: center; }
+.refresh-feedback:not([data-refresh-icon-only]) .refresh-feedback-icon { margin-inline-end: .4em; }
+.refresh-feedback-icon svg { width: 1em; height: 1em; display: none; }
+.refresh-feedback[data-refresh-state="idle"] [data-refresh-icon="refresh"],
+.refresh-feedback[data-refresh-state="loading"] [data-refresh-icon="refresh"],
+.refresh-feedback[data-refresh-state="success"] [data-refresh-icon="success"],
+.refresh-feedback[data-refresh-state="error"] [data-refresh-icon="error"] { display: block; }
+.refresh-feedback[data-refresh-state="loading"] [data-refresh-icon="refresh"],
+.refresh-feedback.is-refreshing [data-refresh-icon="refresh"] { animation: refresh-feedback-spin .8s linear infinite; }
+.refresh-feedback[data-refresh-state="success"] { color: #6ee7b7 !important; border-color: #34d399 !important; }
+.refresh-feedback[data-refresh-state="error"] { color: #fca5a5 !important; border-color: #ef4444 !important; }
+html[data-theme="light"] .refresh-feedback[data-refresh-state="success"] { color: #047857 !important; }
+html[data-theme="light"] .refresh-feedback[data-refresh-state="error"] { color: #b91c1c !important; }
+.refresh-feedback-live { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+@keyframes refresh-feedback-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .refresh-feedback [data-refresh-icon="refresh"] { animation: none !important; } }
+`;
+  function createRefreshFeedback(button, onChange, iconOnly = false, announcements) {
+    if (!document.getElementById("refresh-feedback-styles")) {
+      const style = document.createElement("style");
+      style.id = "refresh-feedback-styles";
+      style.textContent = css;
+      document.head.append(style);
+    }
+    button.querySelector(":scope > i, :scope > svg")?.remove();
+    button.classList.add("refresh-feedback");
+    if (iconOnly) button.dataset.refreshIconOnly = "";
+    const icons = document.createElement("span");
+    icons.className = "refresh-feedback-icon";
+    icons.setAttribute("aria-hidden", "true");
+    for (const [name, path] of [
+      ["refresh", "M20 7v5h-5M4 17v-5h5M5.5 9a7 7 0 0 1 11.6-2L20 12M4 12l2.9 5a7 7 0 0 0 11.6-2"],
+      ["success", "M5 12l4 4L19 6"],
+      ["error", "M12 3 2 21h20L12 3zm0 6v5m0 3v1"]
+    ]) {
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("fill", "none");
+      svg.setAttribute("stroke", "currentColor");
+      svg.setAttribute("stroke-width", "2");
+      svg.dataset.refreshIcon = name;
+      const line = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      line.setAttribute("d", path);
+      svg.append(line);
+      icons.append(svg);
+    }
+    button.prepend(icons);
+    const live = document.createElement("span");
+    live.className = "refresh-feedback-live";
+    live.setAttribute("aria-live", "polite");
+    button.after(live);
+    let state = "idle", timer;
+    function translate() {
+      const ja = localStorage.getItem("tracepulse-lang") === "ja";
+      live.textContent = state !== "idle" && announcements?.[state] ? announcements[state]() : state === "loading" ? ja ? "\u66F4\u65B0\u4E2D" : "Refreshing" : state === "success" ? ja ? "\u66F4\u65B0\u5B8C\u4E86" : "Updated" : state === "error" ? ja ? "\u66F4\u65B0\u306B\u5931\u6557\u3057\u307E\u3057\u305F" : "Refresh failed" : "";
+    }
+    function setState(next) {
+      state = next;
+      button.dataset.refreshState = next;
+      button.setAttribute("aria-busy", String(next === "loading"));
+      translate();
+      onChange();
+    }
+    button.dataset.refreshState = state;
+    return {
+      get pending() {
+        return state === "loading";
+      },
+      translate,
+      async run(action) {
+        if (state === "loading") return;
+        window.clearTimeout(timer);
+        const started = performance.now();
+        setState("loading");
+        let success = false;
+        try {
+          success = await action();
+        } finally {
+          const remaining = Math.max(0, 400 - (performance.now() - started));
+          if (remaining) await new Promise((resolve) => window.setTimeout(resolve, remaining));
+          setState(success ? "success" : "error");
+          if (success) timer = window.setTimeout(() => setState("idle"), 1500);
+        }
+      }
+    };
+  }
+
   // frontend/src/pages/alerts.ts
   var root = document.getElementById("alerts-page");
   if (root) {
@@ -58,6 +147,25 @@
     let error = "";
     let message = "";
     let requestSequence = 0;
+    let lastRefreshed = null, focusSearchAfterLoad = false;
+    const refreshBar = document.createElement("div"), refreshed = document.createElement("span"), refresh = document.createElement("button"), refreshLabel = document.createElement("span");
+    refreshBar.className = "alerts-refresh-bar";
+    refreshed.className = "alerts-last-refreshed";
+    refresh.id = "alerts-refresh";
+    refresh.type = "button";
+    refresh.className = "btn btn-secondary";
+    refresh.append(refreshLabel);
+    refreshBar.append(refreshed, refresh);
+    const title = root.parentElement?.querySelector(":scope > h1");
+    if (title) {
+      const header = document.createElement("header");
+      header.className = "alerts-page-header";
+      title.before(header);
+      header.append(title, refreshBar);
+    } else root.before(refreshBar);
+    const feedback = createRefreshFeedback(refresh, () => {
+      refresh.disabled = loading || busy || feedback.pending;
+    });
     const t = (key) => typeof window.t === "function" ? window.t(key) : key;
     const tx = (key) => esc(t(key));
     const typeKeys = {
@@ -123,15 +231,15 @@
       return items.map((item) => {
         const severity = ["critical", "warning", "info"].includes(item.severity) ? item.severity : "unknown";
         const severityLabel = severity === "unknown" ? item.severity : t(`alerts_severity_${severity}`);
-        const status = item.acknowledged_at ? `<span class="alert-acknowledged">${tx("alerts_acknowledged")}</span>` : document.body.dataset.role === "viewer" ? `<span>${tx("alerts_status_unacknowledged")}</span>` : `<button class="btn btn-secondary alerts-ack-button" type="button" data-alert-ack="${item.id}" ${busy || loading ? "disabled" : ""}><span class="alerts-ack-icon" aria-hidden="true">\u2713</span>${tx("alerts_acknowledge")}</button>`;
+        const status = item.acknowledged_at ? `<span class="alert-acknowledged">${tx("alerts_acknowledged")}</span>` : document.body.dataset.role === "viewer" ? `<span class="alert-pending">${tx("alerts_status_unacknowledged")}</span>` : `<span class="alert-pending">${tx("alerts_status_unacknowledged")}</span> <button class="btn btn-secondary alerts-ack-button" type="button" data-alert-ack="${item.id}" ${busy || loading ? "disabled" : ""}><span class="alerts-ack-icon" aria-hidden="true">\u2713</span>${tx("alerts_acknowledge")}</button>`;
         const acknowledgedAt = item.acknowledged_at ? `<time class="alerts-acknowledged-time" datetime="${esc(item.acknowledged_at)}">${esc(fmtTime(item.acknowledged_at))}</time>` : "-";
         return `<tr class="${item.acknowledged_at ? "alert-acknowledged-row" : "alert-unacknowledged"}">
                 <td class="alerts-time-cell"><time datetime="${esc(item.created_at)}">${esc(fmtTime(item.created_at))}</time></td>
-                <td class="alerts-device-cell"><a href="/device/${esc(encodeURIComponent(item.device_ip))}">${esc(item.device_name)}</a></td>
+                <td class="alerts-device-cell" title="${esc(item.device_name)}"><a href="/device/${esc(encodeURIComponent(item.device_ip))}">${esc(item.device_name)}</a></td>
                 <td class="alerts-ip-cell">${esc(item.device_ip)}</td>
                 <td class="alerts-type-cell"><span>${esc(typeLabel(item.alert_type))}</span></td>
                 <td><span class="alert-severity sev-${severity}">${esc(severityLabel)}</span></td>
-                <td class="alerts-details-cell">${esc(item.details)}</td>
+                <td class="alerts-details-cell" title="${esc(item.details)}">${esc(item.details)}</td>
                 <td class="alerts-status-cell">${status}</td>
                 <td class="alerts-acknowledged-at-cell">${acknowledgedAt}</td>
             </tr>`;
@@ -139,6 +247,12 @@
     };
     const render = () => {
       if (!root) return;
+      const ja = localStorage.getItem("tracepulse-lang") === "ja";
+      refreshLabel.textContent = ja ? "\u66F4\u65B0" : "Refresh";
+      refresh.title = ja ? "\u6700\u65B0\u306E\u53CE\u96C6\u30C7\u30FC\u30BF\u3092\u518D\u8AAD\u307F\u8FBC\u307F" : "Reload latest collected data";
+      refresh.disabled = loading || busy || feedback.pending;
+      refreshed.textContent = lastRefreshed ? `${ja ? "\u6700\u7D42\u53D6\u5F97" : "Updated"}: ${lastRefreshed.toLocaleTimeString(ja ? "ja-JP" : "en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}` : "";
+      feedback.translate();
       const total = result?.total || 0;
       const unacknowledged = result?.unacknowledged_count || 0;
       const first = total === 0 ? 0 : offset + 1;
@@ -156,18 +270,24 @@
                 </div>
             </div>
             <form class="alerts-filter-form" id="alerts-filter-form">
-                <div class="alerts-filter-field"><label for="alerts-query">${tx("alerts_search")}</label><input id="alerts-query" name="q" type="search" value="${esc(filters.q)}" placeholder="${tx("alerts_search_placeholder")}"></div>
+                <div class="alerts-filter-field"><label for="alerts-query">${tx("alerts_search")}</label><div class="alerts-search">
+                    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 21l-4.4-4.4M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0"></path></svg>
+                    <input id="alerts-query" name="q" type="search" value="${esc(filters.q)}" placeholder="${tx("alerts_search_placeholder")}">
+                    <button class="alerts-search-clear" type="button" aria-label="${ja ? "\u691C\u7D22\u3092\u30AF\u30EA\u30A2" : "Clear search"}" ${filters.q ? "" : "hidden"}>\xD7</button></div></div>
                 <div class="alerts-filter-field"><label for="alerts-severity">${tx("alerts_severity")}</label><select id="alerts-severity" name="severity">
                     <option value="" ${filters.severity === "" ? "selected" : ""}>${tx("alerts_severity_all")}</option>
                     <option value="critical" ${filters.severity === "critical" ? "selected" : ""}>${tx("alerts_severity_critical")}</option>
                     <option value="warning" ${filters.severity === "warning" ? "selected" : ""}>${tx("alerts_severity_warning")}</option>
                     <option value="info" ${filters.severity === "info" ? "selected" : ""}>${tx("alerts_severity_info")}</option>
                 </select></div>
-                <div class="alerts-filter-field"><label for="alerts-status">${tx("alerts_status")}</label><select id="alerts-status" name="status">
-                    <option value="all" ${filters.status === "all" ? "selected" : ""}>${tx("alerts_status_all")}</option>
-                    <option value="unacknowledged" ${filters.status === "unacknowledged" ? "selected" : ""}>${tx("alerts_status_unacknowledged")}</option>
-                    <option value="acknowledged" ${filters.status === "acknowledged" ? "selected" : ""}>${tx("alerts_status_acknowledged")}</option>
-                </select></div>
+                <div class="alerts-filter-field"><span class="alerts-filter-caption">${tx("alerts_status")}</span>
+                    <div class="alerts-status-filters" role="group" aria-label="${tx("alerts_status")}">
+                        <input id="alerts-status" name="status" type="hidden" value="${esc(filters.status)}">
+                        ${["all", "unacknowledged", "acknowledged"].map(
+        (value) => `<button type="button" data-alert-status="${value}" aria-pressed="${filters.status === value}">${tx(`alerts_status_${value}`)}</button>`
+      ).join("")}
+                    </div>
+                </div>
                 <div class="alerts-filter-field"><label for="alerts-days">${tx("alerts_period")}</label><select id="alerts-days" name="days">
                     <option value="" ${filters.days === "" ? "selected" : ""}>${tx("alerts_period_all")}</option>
                     <option value="1" ${filters.days === "1" ? "selected" : ""}>${tx("alerts_period_24h")}</option>
@@ -224,7 +344,24 @@
         message = "";
         void load();
       });
-      root.querySelector("#alerts-status")?.addEventListener("change", () => root.querySelector("#alerts-filter-form")?.requestSubmit());
+      const search = root.querySelector("#alerts-query"), clearSearch = root.querySelector(".alerts-search-clear");
+      search?.addEventListener("input", () => {
+        if (clearSearch) clearSearch.hidden = !search.value;
+      });
+      clearSearch?.addEventListener("click", () => {
+        if (!search) return;
+        search.value = "";
+        clearSearch.hidden = true;
+        focusSearchAfterLoad = true;
+        root.querySelector("#alerts-filter-form")?.requestSubmit();
+        root.querySelector("#alerts-query")?.focus();
+      });
+      root.querySelectorAll("[data-alert-status]").forEach((button) => button.addEventListener("click", () => {
+        const input = root.querySelector("#alerts-status");
+        if (!input) return;
+        input.value = button.dataset.alertStatus || "all";
+        root.querySelector("#alerts-filter-form")?.requestSubmit();
+      }));
       root.querySelector("#alerts-severity")?.addEventListener("change", () => root.querySelector("#alerts-filter-form")?.requestSubmit());
       root.querySelector("#alerts-days")?.addEventListener("change", () => root.querySelector("#alerts-filter-form")?.requestSubmit());
       root.querySelector("#alerts-clear-filters")?.addEventListener("click", () => {
@@ -276,12 +413,13 @@
     };
     async function load() {
       const sequence = ++requestSequence;
+      let applied = false;
       loading = true;
       error = "";
       render();
       try {
         let next = await fetchPage();
-        if (sequence !== requestSequence) return;
+        if (sequence !== requestSequence) return false;
         if (offset > 0 && offset >= next.total && next.total > 0) {
           offset = Math.floor((next.total - 1) / limit) * limit;
           next = await fetchPage();
@@ -292,6 +430,8 @@
         if (sequence === requestSequence) {
           result = next;
           emptyState = nextEmptyState;
+          lastRefreshed = /* @__PURE__ */ new Date();
+          applied = true;
         }
       } catch (failure) {
         if (sequence === requestSequence) error = String(failure);
@@ -299,7 +439,12 @@
         if (sequence === requestSequence) {
           loading = false;
           render();
+          if (focusSearchAfterLoad) {
+            root?.querySelector("#alerts-query")?.focus();
+            focusSearchAfterLoad = false;
+          }
         }
+        return applied;
       }
     }
     async function mutate(url, body, action) {
@@ -326,6 +471,7 @@
         const nextEmptyState = await classifyEmpty(next);
         result = next;
         emptyState = nextEmptyState;
+        lastRefreshed = /* @__PURE__ */ new Date();
       } catch (failure) {
         error = String(failure);
       } finally {
@@ -352,6 +498,7 @@
         const nextEmptyState = await classifyEmpty(next);
         result = next;
         emptyState = nextEmptyState;
+        lastRefreshed = /* @__PURE__ */ new Date();
       } catch (failure) {
         error = String(failure);
       } finally {
@@ -404,6 +551,9 @@
     }
     window.addEventListener("tracepulse-language-change", render);
     window.addEventListener("tracepulse-role-change", render);
+    refresh.addEventListener("click", () => {
+      if (!loading && !busy) void feedback.run(load);
+    });
     render();
     void load();
   }

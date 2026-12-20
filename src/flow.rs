@@ -580,6 +580,24 @@ fn parse_sflow_v5(payload: &[u8], exporter: IpAddr, observed_at: &str) -> Vec<Fl
     if offset + 16 > payload.len() {
         return Vec::new();
     }
+    let agent = match address_type {
+        1 => Some(IpAddr::V4(Ipv4Addr::new(
+            payload[8],
+            payload[9],
+            payload[10],
+            payload[11],
+        ))),
+        2 => <[u8; 16]>::try_from(&payload[8..24])
+            .ok()
+            .map(|bytes| IpAddr::V6(bytes.into())),
+        _ => None,
+    };
+    let exporter = agent
+        .filter(|ip| match ip {
+            IpAddr::V4(ip) => !ip.is_unspecified() && !ip.is_multicast() && !ip.is_broadcast(),
+            IpAddr::V6(ip) => !ip.is_unspecified() && !ip.is_multicast(),
+        })
+        .unwrap_or(exporter);
     offset += 12;
     let sample_count = read_u32(payload, offset).unwrap_or_default() as usize;
     offset += 4;
@@ -1629,6 +1647,59 @@ mod tests {
         assert_eq!(record.bytes, (ethernet.len() as u64) * 2);
         assert_eq!(record.ingress_if_index, Some(7));
         assert_eq!(record.egress_if_index, Some(8));
+
+        let mut sample = vec![0u8; 32];
+        sample[8..12].copy_from_slice(&2_u32.to_be_bytes());
+        sample[20..24].copy_from_slice(&7_u32.to_be_bytes());
+        sample[24..28].copy_from_slice(&8_u32.to_be_bytes());
+        sample[28..32].copy_from_slice(&1_u32.to_be_bytes());
+        sample.extend_from_slice(&1_u32.to_be_bytes());
+        sample.extend_from_slice(&(raw.len() as u32).to_be_bytes());
+        sample.extend_from_slice(&raw);
+        let mut datagram = vec![0u8; 28];
+        datagram[0..4].copy_from_slice(&5_u32.to_be_bytes());
+        datagram[4..8].copy_from_slice(&1_u32.to_be_bytes());
+        datagram[8..12].copy_from_slice(&[10, 254, 0, 1]);
+        datagram[24..28].copy_from_slice(&1_u32.to_be_bytes());
+        datagram.extend_from_slice(&1_u32.to_be_bytes());
+        datagram.extend_from_slice(&(sample.len() as u32).to_be_bytes());
+        datagram.extend_from_slice(&sample);
+        let sender = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        assert_eq!(
+            parse_sflow_v5(&datagram, sender, "now")[0]
+                .exporter_ip
+                .as_deref(),
+            Some("10.254.0.1")
+        );
+        datagram[8..12].copy_from_slice(&[0, 0, 0, 0]);
+        assert_eq!(
+            parse_sflow_v5(&datagram, sender, "now")[0]
+                .exporter_ip
+                .as_deref(),
+            Some("127.0.0.1")
+        );
+        datagram[8..12].copy_from_slice(&[224, 0, 0, 1]);
+        assert_eq!(
+            parse_sflow_v5(&datagram, sender, "now")[0]
+                .exporter_ip
+                .as_deref(),
+            Some("127.0.0.1")
+        );
+        let mut ipv6 = datagram.clone();
+        ipv6.splice(
+            8..12,
+            "2001:db8::1"
+                .parse::<std::net::Ipv6Addr>()
+                .unwrap()
+                .octets(),
+        );
+        ipv6[4..8].copy_from_slice(&2_u32.to_be_bytes());
+        assert_eq!(
+            parse_sflow_v5(&ipv6, sender, "now")[0]
+                .exporter_ip
+                .as_deref(),
+            Some("2001:db8::1")
+        );
     }
 
     #[test]

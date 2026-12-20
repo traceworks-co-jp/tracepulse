@@ -4065,12 +4065,8 @@ fn page_dashboard(
     let healthy = devices.iter().filter(|d| d.status == "online").count();
     let offline = devices.iter().filter(|d| d.status == "offline").count();
     let warning = devices.iter().filter(|d| d.status == "warning").count();
+    let critical = devices.iter().filter(|d| d.status == "critical").count();
     let total = devices.len();
-    let spike_card_cls = if spikes_count > 0 {
-        "card card-spike"
-    } else {
-        "card"
-    };
 
     let mut html = String::new();
     html.push_str(HTML_DOCTYPE);
@@ -4087,14 +4083,36 @@ fn page_dashboard(
     }
     html.push_str("</head><body data-title-key='dashboard_title'>");
     html.push_str(&navigation_html(extension));
-    html.push_str("<main><h1 data-i18n='dashboard_title'>Dashboard</h1><div id='summary-cards' class='summary-cards'>");
-    html.push_str(&format!("<div class='card card-online'><div class='card-num'>{healthy}</div><div class='card-label' data-i18n='online'>Online</div></div>"));
-    html.push_str(&format!("<div class='card card-warning'><div class='card-num'>{warning}</div><div class='card-label' data-i18n='warning'>Warning</div></div>"));
-    html.push_str(&format!("<div class='card card-offline'><div class='card-num'>{offline}</div><div class='card-label' data-i18n='offline'>Offline</div></div>"));
-    html.push_str(&format!("<div class='card'><div class='card-num'>{total}</div><div class='card-label' data-i18n='total'>Total</div></div>"));
-    html.push_str(&format!("<div class='{spike_card_cls}'><div class='card-num'>{spikes_count}</div><div class='card-label' data-i18n='error_spikes'>Error Spikes</div></div>"));
+    html.push_str("<main><header class='dashboard-page-heading'><div><h1 data-i18n='dashboard_title'>Dashboard</h1><p data-i18n='dashboard_intro'>Monitor registered devices and recent alerts.</p></div><div class='dashboard-utilities'><span id='last-refreshed'></span><button id='dashboard-refresh' class='btn' type='button'><span data-i18n='dashboard_manual_refresh'>Refresh devices</span></button></div></header><div id='summary-cards' class='summary-cards'>");
+    html.push_str(&format!(
+        "<div class='card card-total is-active' data-kpi-status='all' role='button' tabindex='0'><div class='card-num'>{total}</div><div class='card-label' data-i18n='total'>Total</div></div>"
+    ));
+    html.push_str(&format!(
+        "<div class='card card-online {}' data-kpi-status='online' role='button' tabindex='0'><div class='card-num'>{healthy}</div><div class='card-label' data-i18n='online'><span class='card-status-dot online-dot {}' aria-hidden='true'></span>Online</div></div>",
+        if healthy > 0 { "is-active" } else { "is-zero" },
+        if healthy > 0 { "dot-active" } else { "dot-zero" }
+    ));
+    html.push_str(&format!(
+        "<div class='card card-warning {}' data-kpi-status='warning' role='button' tabindex='0'><div class='card-num'>{warning}</div><div class='card-label' data-i18n='warning'><span class='card-status-dot warning-dot {}' aria-hidden='true'></span>Warning</div></div>",
+        if warning > 0 { "is-active" } else { "is-zero" },
+        if warning > 0 { "dot-active" } else { "dot-zero" }
+    ));
+    html.push_str(&format!(
+        "<div class='card card-critical {}' data-kpi-status='critical' role='button' tabindex='0'><div class='card-num'>{critical}</div><div class='card-label' data-i18n='dashboard_critical'><span class='card-status-dot critical-dot {}' aria-hidden='true'></span>Critical</div></div>",
+        if critical > 0 { "is-active" } else { "is-zero" },
+        if critical > 0 { "dot-active" } else { "dot-zero" }
+    ));
+    html.push_str(&format!(
+        "<div class='card card-offline {}' data-kpi-status='offline' role='button' tabindex='0'><div class='card-num'>{offline}</div><div class='card-label' data-i18n='offline'><span class='card-status-dot offline-dot {}' aria-hidden='true'></span>Offline</div></div>",
+        if offline > 0 { "is-active" } else { "is-zero" },
+        if offline > 0 { "dot-active" } else { "dot-zero" }
+    ));
+    html.push_str(&format!(
+        "<div class='card card-spike {}'><div class='card-num'>{spikes_count}</div><div class='card-label' data-i18n='error_spikes'><span class='card-status-dot spike-dot {}' aria-hidden='true'></span>Error Spikes</div></div>",
+        if spikes_count > 0 { "is-active" } else { "is-zero" },
+        if spikes_count > 0 { "dot-active" } else { "dot-zero" }
+    ));
     html.push_str("</div>");
-    html.push_str("<p class='dashboard-refreshed'><span id='last-refreshed'></span></p>");
     if let Some(extension) = extension
         && let Some(markup) = extension.dashboard_html()
     {
@@ -4143,7 +4161,7 @@ fn page_dashboard(
                 _ => "sev-info",
             };
             html.push_str(&format!(
-              "<tr><td class='timestamp' data-timestamp='{}'>{}</td><td><a href='/device/{}'>{}</a></td><td>{}</td><td><span class='{}'>{}</span></td><td>{}</td></tr>",
+              "<tr><td class='timestamp' data-timestamp='{}'>{}</td><td><a href='/device/{}'>{}</a></td><td>{}</td><td><span class='{}'>{}</span></td><td class='dashboard-alert-details' title=\"{}\">{}</td></tr>",
                 escape_html(alert.created_at.as_deref().unwrap_or("")),
               escape_html(alert.created_at.as_deref().unwrap_or("")),
                 escape_html(&alert.device_ip),
@@ -4151,6 +4169,7 @@ fn page_dashboard(
                 escape_html(&alert.alert_type),
                 cls,
                 escape_html(&alert.severity),
+                escape_html(&alert.details),
                 escape_html(&alert.details),
             ));
         }
@@ -4225,7 +4244,7 @@ fn page_settings(
                 .unwrap_or(SETTINGS_HTML),
         );
     } else {
-        html.push_str("<main><h1 data-i18n='settings_title'>Settings</h1>");
+        html.push_str("<main><header class='settings-page-heading'><h1 data-i18n='settings_title'>Settings</h1><p data-i18n='settings_intro'>Manage monitoring, thresholds and retention settings.</p></header>");
     }
     html.push_str("<section class='settings-section'><h2 data-i18n='snmp_settings_title'>SNMP Settings</h2><p data-i18n='snmp_settings_help'>Manage connection credentials, monitoring profiles, and TOML import/export.</p><p><a href='/settings/snmp' data-i18n='manage_snmp_settings'>Manage SNMP Settings</a></p></section>");
     if let Some(extension) = extension {
@@ -4577,7 +4596,7 @@ fn page_diagnostics_from_params(
         sensors.iter().map(|sensor| {
             let status = sensor.status.map(|v| v.to_string()).unwrap_or_else(|| "N/A".to_string());
             let value = sensor.value.map(|v| v.to_string()).unwrap_or_else(|| "N/A".to_string());
-            let alarm = if sensor.is_alarm { "diag-pill err" } else { "diag-pill ok" };
+            let alarm = if sensor.is_alarm { "diag-pill err" } else if sensor.status.is_none() { "diag-pill na" } else { "diag-pill ok" };
             format!(
                 "<tr><td>{}</td><td>{}</td><td>{}</td><td><code>{}</code></td><td>{}</td><td><span class='{}'>{}</span></td></tr>",
                 escape_html(&sensor.sensor_type),
@@ -4724,32 +4743,32 @@ fn page_diagnostics_from_params(
                 result_html.push_str("</div>");
 
                 result_html.push_str("<div class='diag-card' style='margin-top:1rem'>");
-                result_html.push_str("<h3 data-i18n='cpu_candidates'>CPU Candidates</h3>");
-                result_html.push_str("<table class='probe-table'><thead><tr><th data-i18n='probe'>Probe</th><th>OID</th><th data-i18n='value'>Value</th><th data-i18n='status'>Status</th></tr></thead><tbody>");
+                result_html.push_str("<h3 id='diag-cpu-heading' data-i18n='cpu_candidates'>CPU Candidates</h3>");
+                result_html.push_str("<div class='diag-table-scroll' role='region' tabindex='0' aria-labelledby='diag-cpu-heading'><table class='probe-table'><thead><tr><th data-i18n='probe'>Probe</th><th>OID</th><th data-i18n='value'>Value</th><th data-i18n='status'>Status</th></tr></thead><tbody>");
                 result_html.push_str(&render_probe_rows(&report.cpu_probes));
-                result_html.push_str("</tbody></table>");
+                result_html.push_str("</tbody></table></div>");
                 result_html.push_str("</div>");
 
                 result_html.push_str("<div class='diag-card' style='margin-top:1rem'>");
-                result_html.push_str("<h3 data-i18n='memory_candidates'>Memory Candidates</h3>");
-                result_html.push_str("<table class='probe-table'><thead><tr><th data-i18n='probe'>Probe</th><th>OID</th><th data-i18n='value'>Value</th><th data-i18n='status'>Status</th></tr></thead><tbody>");
+                result_html.push_str("<h3 id='diag-memory-heading' data-i18n='memory_candidates'>Memory Candidates</h3>");
+                result_html.push_str("<div class='diag-table-scroll' role='region' tabindex='0' aria-labelledby='diag-memory-heading'><table class='probe-table'><thead><tr><th data-i18n='probe'>Probe</th><th>OID</th><th data-i18n='value'>Value</th><th data-i18n='status'>Status</th></tr></thead><tbody>");
                 result_html.push_str(&render_memory_probe_rows(&report.memory_byte_probes));
-                result_html.push_str("</tbody></table>");
+                result_html.push_str("</tbody></table></div>");
                 result_html.push_str("</div>");
 
                 result_html.push_str("<div class='diag-card' style='margin-top:1rem'>");
                 result_html
-                    .push_str("<h3 data-i18n='hardware_candidates'>Hardware Candidates</h3>");
-                result_html.push_str("<table class='probe-table'><thead><tr><th>Probe</th><th>OID</th><th>Value</th><th>Status</th></tr></thead><tbody>");
+                    .push_str("<h3 id='diag-hardware-heading' data-i18n='hardware_candidates'>Hardware Candidates</h3>");
+                result_html.push_str("<div class='diag-table-scroll' role='region' tabindex='0' aria-labelledby='diag-hardware-heading'><table class='probe-table'><thead><tr><th>Probe</th><th>OID</th><th>Value</th><th>Status</th></tr></thead><tbody>");
                 result_html.push_str(&render_hardware_probes(&report.hardware_probes));
-                result_html.push_str("</tbody></table>");
+                result_html.push_str("</tbody></table></div>");
                 result_html.push_str("</div>");
 
                 result_html.push_str("<div class='diag-card' style='margin-top:1rem'>");
-                result_html.push_str("<h3 data-i18n='hardware_sensors'>Hardware Sensors</h3>");
-                result_html.push_str("<table class='probe-table'><thead><tr><th>Type</th><th>Source</th><th>Name</th><th>OID</th><th>Value</th><th>Status</th></tr></thead><tbody>");
+                result_html.push_str("<h3 id='diag-sensors-heading' data-i18n='hardware_sensors'>Hardware Sensors</h3>");
+                result_html.push_str("<div class='diag-table-scroll' role='region' tabindex='0' aria-labelledby='diag-sensors-heading'><table class='probe-table'><thead><tr><th>Type</th><th>Source</th><th>Name</th><th>OID</th><th>Value</th><th>Status</th></tr></thead><tbody>");
                 result_html.push_str(&render_hardware_sensors(&report.hardware_sensors));
-                result_html.push_str("</tbody></table>");
+                result_html.push_str("</tbody></table></div>");
                 result_html.push_str("</div>");
                 result_html.push_str("</section>");
             }
@@ -4777,6 +4796,7 @@ fn page_diagnostics_from_params(
     html.push_str(&navigation_html(extension));
     html.push_str("<main>");
     html.push_str("<h1 data-i18n='diagnostics_title'>SNMP Diagnostics</h1>");
+    html.push_str("<p class='diag-note diag-page-description' data-i18n='diagnostics_help'>Check sysObjectID, vendor presets, CPU / memory candidates, interfaces, and hardware sensors.</p>");
     html.push_str("<div class='settings-section'>");
     html.push_str("<h2 data-i18n='target_device'>Target Device</h2>");
     html.push_str(&format!(
@@ -4808,7 +4828,6 @@ fn page_diagnostics_from_params(
     html.push_str("<span id='diag-progress' class='diag-progress' aria-live='polite'></span>");
     html.push_str("</div>");
     html.push_str("</form>");
-    html.push_str("<p class='diag-note' data-i18n='diagnostics_help'>Check sysObjectID, vendor presets, CPU / memory candidates, interfaces, and hardware sensors.</p>");
     html.push_str("</div>");
     html.push_str(&result_html);
     html.push_str("</main>");
@@ -5061,20 +5080,29 @@ const NAV_HTML: &str = "<nav>
 </nav>";
 
 const SETTINGS_CSS: &str = "<style>
+  .settings-page-heading { margin-bottom:1.25rem; }
+  .settings-page-heading { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.75rem; }
+  .settings-page-heading h1 { margin:0; }
+  .settings-page-heading p { margin:.3rem 0 0; color:var(--tp-muted); font-size:.75rem; }
+  .settings-page-utilities { display:flex; flex-wrap:wrap; align-items:center; gap:.75rem; }
+  #settings-last-refreshed { color:var(--tp-muted); font:.75rem monospace; font-variant-numeric:tabular-nums; }
+  #settings-refresh { display:inline-flex; align-items:center; height:2rem; padding:0 .75rem; font-size:.75rem; }
+  @media print { .settings-page-utilities button { display:none; } }
   .settings-section { background:#1e293b; border:1px solid #334155; border-radius:.5rem; padding:1.5rem; margin-bottom:1.5rem; }
   .settings-section h2 { margin-bottom:1rem; font-size:1rem; color:#38bdf8; border-bottom:1px solid #334155; padding-bottom:.5rem; }
+  body main .settings-section h2 { color:var(--tp-text); }
   .field-row { display:grid; grid-template-columns:1fr 1fr; gap:1rem; margin-bottom:1rem; }
   .hardware-oid-fields { display:grid; grid-template-columns:1fr 1fr 1fr; gap:1rem; margin-top:.75rem; margin-bottom:1rem; }
   .field-group { display:flex; flex-direction:column; gap:.3rem; }
   .field-group label { font-size:.82rem; color:#94a3b8; }
-  .field-group input, .field-group select { background:#0f172a; border:1px solid #334155; color:#f1f5f9; padding:.45rem .7rem; border-radius:.375rem; font-size:.95rem; }
+  .field-group input, .field-group select { box-sizing:border-box; min-height:2.25rem; background:#0f172a; border:1px solid #334155; color:#f1f5f9; padding:.45rem .7rem; border-radius:.375rem; font-size:.95rem; }
   .field-group input:focus, .field-group select:focus { outline:none; border-color:#3b82f6; }
   .field-hint { font-size:.75rem; color:#64748b; margin-top:.15rem; }
     .metric-thresholds { width:100%; border-collapse:collapse; margin-bottom:1rem; table-layout:fixed; }
     .metric-thresholds th, .metric-thresholds td { padding:.6rem .4rem; text-align:left; border-bottom:1px solid #334155; }
     .metric-thresholds td { vertical-align:top; }
     .metric-thresholds input { width:100%; min-width:0; box-sizing:border-box; background:#0f172a; border:1px solid #334155; color:#f1f5f9; padding:.45rem; border-radius:.375rem; }
-    .metric-thresholds th { font-size:.82rem; color:#94a3b8; }
+    .metric-thresholds th { font-size:.6875rem; letter-spacing:.05em; text-transform:uppercase; color:#94a3b8; }
     @media(max-width:600px) { .field-row { grid-template-columns:1fr; } .settings-section { padding:1rem; } }
     html[data-theme='light'] .metric-thresholds input { background:#fff; color:#0f172a; border-color:#cbd5e1; }
     body main .metric-thresholds input[aria-invalid='true'] { border-color:#ef4444 !important; box-shadow:0 0 0 1px #ef4444 !important; }
@@ -5116,6 +5144,38 @@ const SETTINGS_CSS: &str = "<style>
     .toast { padding:.75rem 1rem; border-radius:.375rem; font-size:.9rem; line-height:1.5; overflow-wrap:anywhere; display:none; }
   .toast-ok { background:#14532d; color:#4ade80; border:1px solid #166534; }
   .toast-err { background:#450a0a; color:#f87171; border:1px solid #7f1d1d; }
+  .settings-tabbar { display:inline-flex; align-items:center; gap:.15rem; margin:.75rem 0 1rem; padding:.25rem; border:1px solid var(--tp-border); border-radius:.55rem; background:rgba(15,23,42,.80); }
+  html[data-theme='light'] .settings-tabbar { background:#f8fafc; }
+  .settings-tab { position:relative; min-height:2rem; padding:.35rem .7rem; border:0; border-radius:.38rem; background:transparent; color:var(--tp-muted); font-size:.78rem; cursor:pointer; }
+  .settings-tab.is-active { background:var(--tp-raised); color:var(--tp-text); box-shadow:0 1px 2px rgba(0,0,0,.12); font-weight:650; }
+  .settings-tab-dirty { position:absolute; top:.25rem; right:.25rem; width:.38rem; height:.38rem; border-radius:50%; background:#f59e0b; }
+  .settings-tab-dirty[hidden] { display:none; }
+  .settings-tab-panel { min-width:0; }
+  .settings-tab-panel[hidden] { display:none; }
+  .settings-tab-panel .settings-section { margin-bottom:1rem; }
+  .settings-tab-panel input:not([type='checkbox']):not([type='radio']),.settings-tab-panel select,.settings-tab-panel textarea { border:1px solid var(--tp-border); border-radius:.38rem; background:var(--tp-raised); color:var(--tp-text); }
+  .settings-tab-panel input:focus,.settings-tab-panel select:focus,.settings-tab-panel textarea:focus { outline:none; border-color:#06b6d4; box-shadow:0 0 0 2px rgba(6,182,212,.18); }
+  .settings-sticky-save { position:sticky; bottom:.75rem; z-index:20; display:flex; align-items:center; justify-content:space-between; gap:.75rem; margin:1rem 0 .25rem; padding:.55rem .65rem; border:1px solid #0891b2; border-radius:.55rem; background:rgba(15,23,42,.96); box-shadow:0 10px 30px rgba(0,0,0,.28); }
+  .settings-sticky-save[hidden] { display:none; }
+  .settings-sticky-message { color:#fbbf24; font-size:.78rem; }
+  .settings-sticky-actions { display:flex; gap:.5rem; }
+  .settings-sticky-actions .btn { height:2rem; padding:.25rem .75rem; font-size:.78rem; }
+  html[data-theme='light'] .settings-sticky-save { background:rgba(255,255,255,.97); box-shadow:0 10px 30px rgba(15,23,42,.16); }
+  .settings-maintenance-banner { display:flex; align-items:center; gap:.65rem; flex-wrap:wrap; margin:.25rem 0 .75rem; padding:.55rem .75rem; border:1px solid rgba(245,158,11,.35); border-radius:.5rem; background:rgba(245,158,11,.10); color:#fcd34d; font-size:.78rem; }
+  .settings-maintenance-banner[hidden] { display:none; }
+  .settings-banner-action { min-height:1.8rem; padding:.25rem .55rem; border:1px solid rgba(245,158,11,.35); border-radius:.35rem; background:transparent; color:inherit; font-size:.75rem; text-decoration:none; cursor:pointer; }
+  html[data-theme='light'] .settings-maintenance-banner { color:#92400e; background:#fffbeb; }
+  #settings-setup-guide { height:2rem; display:inline-flex; align-items:center; }
+  .destination-card-header { display:flex; align-items:center; justify-content:space-between; gap:.75rem; min-height:1.75rem; margin-bottom:.25rem; }
+  .destination-card-header h3 { padding:0 !important; border:0 !important; }
+  .destination-enable-row { display:flex; align-items:center; min-height:1.75rem; }
+  .destination-card:not(.is-enabled) > :not(.destination-card-header):not(.destination-enable-row) { display:none; }
+  .destination-card .destination-state { display:inline-flex; align-items:center; min-height:1.35rem; padding:.12rem .45rem; border:1px solid rgba(100,116,139,.30); border-radius:999px; color:var(--tp-muted); font-size:.72rem; white-space:nowrap; }
+  .destination-card .destination-state.is-enabled { border-color:rgba(16,185,129,.35); background:rgba(16,185,129,.10); color:#34d399; }
+  .destination-card .destination-state.is-enabled { color:#34d399; }
+  @media(max-width:900px) { .settings-tabbar { display:flex; width:100%; overflow-x:auto; } .settings-tab { white-space:nowrap; } .settings-score-layout { grid-template-columns:1fr; } }
+  @media(max-width:600px) { .settings-sticky-save { align-items:stretch; flex-direction:column; } .settings-sticky-actions { justify-content:flex-end; } }
+  @media print { .settings-tabbar,.settings-sticky-save,.settings-maintenance-banner,.settings-page-utilities button,#settings-setup-guide { display:none !important; } .settings-tab-panel[hidden] { display:block !important; } }
 </style>";
 
 const SNMP_CONNECTION_HTML: &str = "<section class='settings-section'>
@@ -5134,7 +5194,7 @@ const SNMP_CONNECTION_HTML: &str = "<section class='settings-section'>
 </section>";
 
 const SETTINGS_HTML: &str = "<main>
-<h1 data-i18n='settings_title'>Settings</h1>
+<header class='settings-page-heading'><div><h1 data-i18n='settings_title'>Settings</h1><p data-i18n='settings_intro'>Manage monitoring, thresholds and retention settings.</p></div><div class='settings-page-utilities'><span id='settings-last-refreshed'></span><button id='settings-refresh' type='button' class='btn'><span data-i18n='settings_refresh_core'>Reload monitoring settings</span></button><a id='settings-setup-guide' class='btn' href='/setup' data-i18n='setup_guide'>Setup Guide</a></div></header>
 
 <div class='settings-section'>
   <h2 data-i18n='polling'>Polling</h2>
@@ -5223,8 +5283,8 @@ const SETTINGS_HTML: &str = "<main>
 </main>";
 
 const SETTINGS_ACTIONS_HTML: &str = "<div class='actions'>
-    <button class='btn btn-primary' onclick='saveSettings()' data-i18n='save_settings'>Save Settings</button>
-    <button class='btn' onclick='resetDefaults()' style='background:#334155' data-i18n='reset_defaults'>Reset to Defaults</button>
+    <button id='settings-save' class='btn btn-primary' onclick='saveSettings()' data-i18n='save_settings'>Save Settings</button>
+    <button class='btn' onclick='resetDefaults()' data-i18n='reset_defaults'>Reset to Defaults</button>
 </div>
 <div class='settings-toasts'>
     <div class='toast toast-ok' id='toast-ok' role='status' aria-atomic='true' data-i18n='settings_saved'>Settings saved</div>
@@ -5238,15 +5298,19 @@ const DIAGNOSTICS_CSS: &str = "<style>
   .diag-kv { display:grid; grid-template-columns: 10rem 1fr; gap:.35rem .75rem; font-size:.9rem; }
   .diag-kv dt { color:#94a3b8; }
   .diag-kv dd { color:#f1f5f9; word-break:break-word; }
+  .diag-table-scroll { width:100%; overflow-x:auto; }
+  .diag-table-scroll:focus-visible { outline:2px solid var(--tp-accent); outline-offset:2px; }
   .probe-table { width:100%; border-collapse:collapse; margin-top:.75rem; }
-  .probe-table th, .probe-table td { padding:.55rem .7rem; border-bottom:1px solid #334155; font-size:.88rem; }
-  .probe-table th { text-align:left; color:#94a3b8; background:#0f172a; }
+  .probe-table th, .probe-table td { padding:.4rem .65rem; border-bottom:1px solid #334155; font-size:.8rem; white-space:nowrap; }
+  .probe-table th { text-align:left; color:#94a3b8; background:#0f172a; font-size:.6875rem; font-weight:600; letter-spacing:.06em; text-transform:uppercase; }
+  .probe-table td code, .probe-table td:nth-last-child(2) { font-family:ui-monospace,Consolas,monospace; font-variant-numeric:tabular-nums; }
   .probe-table tr.selected td { background:rgba(74,222,128,.08); }
   .diag-pill { display:inline-flex; align-items:center; padding:.15rem .45rem; border-radius:999px; font-size:.75rem; font-weight:700; }
-  .diag-pill.ok { background:#14532d; color:#4ade80; }
-  .diag-pill.na { background:#334155; color:#cbd5e1; }
-  .diag-pill.err { background:#450a0a; color:#f87171; }
+  .diag-pill.ok { padding:0; background:transparent; color:#4ade80; }
+  .diag-pill.na { padding:0; background:transparent; color:#94a3b8; font-weight:400; }
+  .diag-pill.err { background:rgba(248,113,113,.12); border:1px solid rgba(248,113,113,.35); color:#f87171; }
   .diag-note { color:#94a3b8; font-size:.9rem; line-height:1.5; }
+  .diag-page-description { margin:.25rem 0 1rem; font-size:.75rem; }
   .diag-progress { display:inline-flex; align-items:center; gap:.4rem; flex-wrap:wrap; min-width:0; color:#38bdf8; font-size:.9rem; font-weight:600; }
   .diag-error { color:#f87171; font-weight:600; }
   .diag-empty { color:#64748b; font-style:italic; }
@@ -5256,6 +5320,11 @@ const DIAGNOSTICS_CSS: &str = "<style>
   html[data-theme='light'] .probe-table th, html[data-theme='light'] .probe-table td { border-bottom-color:#e2e8f0; }
   html[data-theme='light'] .probe-table th { background:#fff; color:#64748b; }
   html[data-theme='light'] .probe-table tr.selected td { background:rgba(74,222,128,.12); }
+  html[data-theme='light'] .diag-pill.ok { color:#15803d; }
+  html[data-theme='light'] .diag-pill.na { color:#64748b; }
+  html[data-theme='light'] .diag-pill.err { color:#b91c1c; }
+  html[data-theme='light'] .diag-page-description { color:#536779; }
+  @media print { .diag-table-scroll { overflow:visible; } .probe-table th, .probe-table td { white-space:normal; overflow-wrap:anywhere; } }
 </style>";
 
 const DEVICE_DETAIL_CSS: &str = "<style>
@@ -5474,6 +5543,10 @@ const DEVICE_DETAIL_CSS: &str = "<style>
 </style>";
 
 const ALERTS_CSS: &str = "<style>
+    .alerts-page-header { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.6rem; margin-bottom:.75rem; }
+    .alerts-page-header h1 { margin:0; }
+    .alerts-refresh-bar { display:flex; align-items:center; justify-content:flex-end; gap:.6rem; }
+    .alerts-last-refreshed { color:var(--tp-muted); font: .75rem ui-monospace,Consolas,monospace; font-variant-numeric:tabular-nums; }
     #alerts-page { display:grid; min-width:0; gap:var(--tp-space-4); }
     #alerts-page .alerts-overview { display:flex; align-items:center; justify-content:space-between; gap:var(--tp-space-4); flex-wrap:wrap; padding:var(--tp-space-4); border:1px solid var(--tp-border); border-radius:8px; background:var(--tp-surface); }
     #alerts-page .alerts-stats, #alerts-page .alerts-toolbar { display:flex; align-items:center; gap:var(--tp-space-3); flex-wrap:wrap; }
@@ -5483,7 +5556,19 @@ const ALERTS_CSS: &str = "<style>
     #alerts-page .alerts-filter-form { display:grid; grid-template-columns:minmax(12rem,2fr) repeat(3,minmax(8rem,1fr)) auto; align-items:end; gap:var(--tp-space-3); padding:var(--tp-space-4); border:1px solid var(--tp-border); border-radius:8px; background:var(--tp-surface); }
     #alerts-page .alerts-filter-field { display:flex; min-width:0; flex-direction:column; gap:var(--tp-space-1); }
     #alerts-page .alerts-filter-field label { color:var(--tp-muted); font-size:.8rem; font-weight:600; }
+    #alerts-page .alerts-filter-caption { color:var(--tp-muted); font-size:.8rem; font-weight:600; }
+    #alerts-page .alerts-status-filters { display:flex; flex-wrap:wrap; gap:2px; padding:3px; border:1px solid var(--tp-border); border-radius:8px; background:var(--tp-surface); }
+    #alerts-page .alerts-status-filters button { flex:1; padding:.4rem .55rem; border:0; border-radius:6px; background:transparent; color:var(--tp-muted); font:inherit; font-size:.75rem; white-space:nowrap; cursor:pointer; }
+    #alerts-page .alerts-status-filters button[aria-pressed=true] { background:var(--tp-raised); color:var(--tp-text); }
+    #alerts-page .alerts-status-filters button:hover { color:var(--tp-text); }
     #alerts-page .alerts-filter-field :is(input,select) { box-sizing:border-box; width:100%; min-width:0; min-height:2.55rem; padding:.5rem .65rem; }
+    #alerts-page .alerts-search { display:flex; align-items:center; gap:6px; padding:0 8px; border:1px solid var(--tp-border); border-radius:5px; background:var(--tp-surface); }
+    #alerts-page .alerts-search:focus-within { outline:2px solid var(--tp-accent); outline-offset:1px; }
+    #alerts-page .alerts-search svg { width:16px; height:16px; flex:none; color:var(--tp-muted); }
+    #alerts-page .alerts-search input { flex:1; min-width:0; border:0; outline:0; background:transparent; }
+    #alerts-page .alerts-search input::-webkit-search-cancel-button { display:none; }
+    #alerts-page .alerts-search-clear { border:0; background:transparent; color:var(--tp-muted); font:inherit; cursor:pointer; }
+    #alerts-page .alerts-search-clear[hidden] { display:none; }
     #alerts-page .alerts-table-scroll { width:100%; min-width:0; max-width:100%; overflow-x:auto; overflow-y:hidden; border:1px solid var(--tp-border); border-radius:8px; background:var(--tp-surface); }
     #alerts-page .alerts-table { width:100%; min-width:1100px; table-layout:fixed; margin:0; border:0; border-radius:0; }
     #alerts-page .alerts-table th, #alerts-page .alerts-table td { padding:var(--tp-space-2); vertical-align:top; overflow-wrap:anywhere; }
@@ -5502,18 +5587,31 @@ const ALERTS_CSS: &str = "<style>
     #alerts-page .alerts-ack-button { display:inline-flex; align-items:center; justify-content:center; gap:var(--tp-space-1); max-width:100%; min-height:2rem; padding:var(--tp-space-1); border:0; background:transparent; color:#7dd3fc; font-weight:600; text-decoration:underline; white-space:normal; overflow-wrap:anywhere; cursor:pointer; }
     #alerts-page .alerts-ack-button:hover:not(:disabled) { background:var(--tp-raised); }
     #alerts-page .alerts-ack-button:disabled { cursor:not-allowed; opacity:.65; }
+    #alerts-page .alerts-ack-button:not(:disabled) { opacity:0; }
+    #alerts-page tr:hover .alerts-ack-button:not(:disabled), #alerts-page tr:focus-within .alerts-ack-button:not(:disabled) { opacity:1; }
+    @media (hover:none) { #alerts-page .alerts-ack-button:not(:disabled) { opacity:1; } }
     #alerts-page .alerts-ack-icon { line-height:1; }
     html[data-theme='light'] #alerts-page .alerts-ack-button { color:#0f766e; }
     #alerts-page .alerts-table tr.alert-unacknowledged td:first-child { border-left:3px solid #f59e0b; }
     #alerts-page .alert-severity, #alerts-page .alert-acknowledged { display:inline-block; box-sizing:border-box; max-width:100%; padding:var(--tp-space-1) var(--tp-space-2); border:1px solid var(--tp-border); border-radius:12px; background:var(--tp-raised); color:var(--tp-text); font-size:.75rem; font-weight:650; overflow-wrap:anywhere; }
     #alerts-page .alert-severity.sev-critical { border-color:#ef4444; background:#3a202a; color:#fca5a5; }
     #alerts-page .alert-severity.sev-warning { border-color:#f59e0b; background:#4b3213; color:#fcd34d; }
+    #alerts-page .alert-pending { display:inline-block; padding:2px 6px; border:1px solid #b7791f; border-radius:999px; background:#4b3213; color:#fcd34d; font-size:.72rem; }
     #alerts-page .alert-severity.sev-info { border-color:#38bdf8; background:#123448; color:#7dd3fc; }
     #alerts-page .alert-acknowledged { border-color:#10b981; background:#123c35; color:#6ee7b7; }
     html[data-theme='light'] #alerts-page .alert-severity.sev-critical { background:#fef2f2; color:#b91c1c; }
     html[data-theme='light'] #alerts-page .alert-severity.sev-warning { background:#fffbeb; color:#92400e; }
+    html[data-theme='light'] #alerts-page .alert-pending { background:#fffbeb; color:#92400e; }
     html[data-theme='light'] #alerts-page .alert-severity.sev-info { background:#eff6ff; color:#1d4ed8; }
     html[data-theme='light'] #alerts-page .alert-acknowledged { background:#ecfdf5; color:#047857; }
+    #alerts-page .alerts-table td { vertical-align:middle; white-space:nowrap; height:36px; box-sizing:border-box; }
+    #alerts-page .alerts-table { table-layout:auto; }
+    #alerts-page .alerts-device-cell, #alerts-page .alerts-details-cell { max-width:14rem; overflow:hidden; text-overflow:ellipsis; }
+    #alerts-page .alerts-table tbody tr:hover { background:var(--tp-raised); }
+    #alerts-page .alert-acknowledged, #alerts-page .alert-severity.sev-info { border:0; background:transparent; color:var(--tp-muted); padding:0; }
+    html[data-theme='light'] #alerts-page .alert-acknowledged, html[data-theme='light'] #alerts-page .alert-severity.sev-info { background:transparent; color:#047857; }
+    #alerts-page .alert-acknowledged-row .alert-severity { border:0; background:transparent; color:var(--tp-muted); padding:0; }
+    html[data-theme='light'] #alerts-page .alert-acknowledged-row .alert-severity { background:transparent; color:var(--tp-muted); }
     #alerts-page .alerts-empty .btn { display:inline-block; margin-left:var(--tp-space-3); }
     #alerts-page .alerts-pagination { display:flex; align-items:center; justify-content:space-between; gap:.75rem; flex-wrap:wrap; }
     #alerts-page .alerts-page-controls { display:flex; align-items:center; gap:.6rem; }
@@ -5564,20 +5662,88 @@ const APPLE_TOUCH_ICON_PNG: &[u8] = include_bytes!("../../frontend/assets/apple-
 const BRAND_HEAD_HTML: &str = "<link rel='icon' href='/favicon.svg?v=3' type='image/svg+xml'><link rel='icon' href='/favicon.ico?v=3' type='image/x-icon' media='(prefers-color-scheme: light)'><link rel='icon' href='/favicon-dark.ico?v=3' type='image/x-icon' media='(prefers-color-scheme: dark)'><link rel='apple-touch-icon' href='/apple-touch-icon.png?v=3'>";
 
 const DASHBOARD_CSS: &str = "<style>
-    .dashboard-refreshed { color:var(--tp-muted); font-size:var(--tp-text-sm); margin-bottom:var(--tp-space-3); text-align:right; font-variant-numeric:tabular-nums; }
+    .dashboard-page-heading { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.75rem; }
+    .dashboard-page-heading h1 { margin:0; }
+    .dashboard-page-heading p { margin:.3rem 0 0; color:var(--tp-muted); font-size:.75rem; }
+    .dashboard-utilities { display:flex; flex-wrap:wrap; align-items:center; gap:.75rem; }
+    .dashboard-utilities #last-refreshed { color:var(--tp-muted); font: .75rem monospace; font-variant-numeric:tabular-nums; }
+    .dashboard-utilities button { height:2rem; padding:0 .75rem; display:inline-flex; align-items:center; gap:.4rem; }
+    .dashboard-device-management .dashboard-search { position:relative; flex:1 1 20rem; max-width:32rem; min-width:0; }
+    .dashboard-device-management .device-toolbar .dashboard-search input { height:2.25rem; padding:0 2.2rem; }
+    .dashboard-search-icon { position:absolute; top:50%; left:.7rem; width:1rem; height:1rem; transform:translateY(-50%); color:var(--tp-muted); pointer-events:none; }
+    .dashboard-device-management .device-toolbar .dashboard-search-clear { position:absolute; right:.3rem; top:50%; transform:translateY(-50%); padding:0 .35rem; border:0; background:transparent; color:var(--tp-muted); cursor:pointer; font-size:1.15rem; }
+    .dashboard-status-filter { display:inline-flex; flex-wrap:wrap; gap:.15rem; padding:.2rem; border:1px solid var(--tp-border); border-radius:.5rem; background:var(--tp-surface); }
+    .dashboard-device-management .device-toolbar .dashboard-status-filter button { min-height:2rem; padding:.2rem .55rem; border:0; border-radius:.3rem; background:transparent; color:var(--tp-muted); font-size:.75rem; }
+    .dashboard-device-management .device-toolbar .dashboard-status-filter button[aria-pressed='true'] { background:var(--tp-raised); color:var(--tp-text); font-weight:600; }
+    #dashboard-selection { display:flex; flex-wrap:wrap; align-items:center; gap:.6rem; padding:.5rem .75rem; margin-bottom:.5rem; border:1px solid var(--tp-border); border-radius:.5rem; }
+    #dashboard-selection[hidden],.dashboard-search-clear[hidden] { display:none; }
     .summary-cards { gap:var(--tp-space-2); margin-bottom:var(--tp-space-4); }
     body main .summary-cards .card { min-width:110px; padding:var(--tp-space-2) var(--tp-space-4); text-align:left; }
-    body main .summary-cards .card-num { color:var(--tp-text); font-size:var(--tp-text-lg); font-weight:700; font-variant-numeric:tabular-nums; }
+    body main .summary-cards .card-num { color:var(--tp-text); font-family:ui-monospace,SFMono-Regular,Consolas,\"Liberation Mono\",monospace; font-size:var(--tp-text-lg); font-weight:700; font-variant-numeric:tabular-nums; }
     .summary-cards .card-label { color:var(--tp-muted); font-size:var(--tp-text-sm); margin-top:var(--tp-space-1); }
+    body main .summary-cards .card { position:relative; cursor:pointer; transition:border-color .15s ease,background-color .15s ease,box-shadow .15s ease; }
+    body main .summary-cards .card.card-spike { cursor:default; }
+    body main .summary-cards .card.is-selected { box-shadow:0 0 0 1px var(--tp-accent); }
+    body main .summary-cards .card.is-zero .card-num { color:#64748b !important; }
+    body main .summary-cards .card-total .card-num { color:var(--tp-text); }
+    body main .summary-cards .card-online.is-active { border-color:rgba(16,185,129,.25); }
+    body main .summary-cards .card-online.is-active .card-num { color:#34d399; }
+    body main .summary-cards .card-warning.is-active { border-color:rgba(245,158,11,.40); background:rgba(245,158,11,.10); }
+    body main .summary-cards .card-warning.is-active .card-num { color:#fbbf24; }
+    body main .summary-cards .card-critical.is-active { border-color:rgba(244,63,94,.40); background:rgba(244,63,94,.10); }
+    body main .summary-cards .card-critical.is-active .card-num { color:#fb7185; }
+    body main .summary-cards .card-offline.is-active { border-color:rgba(239,68,68,.40); background:rgba(239,68,68,.10); }
+    body main .summary-cards .card-offline.is-active .card-num { color:#f87171; }
+    body main .summary-cards .card-spike.is-active { border-color:rgba(249,115,22,.40); background:rgba(249,115,22,.10); }
+    body main .summary-cards .card-spike.is-active .card-num { color:#fb923c; }
+    .summary-cards .card-status-dot { display:inline-block; width:.5rem; height:.5rem; margin-right:.35rem; border-radius:999px; vertical-align:.05em; }
+    .summary-cards .online-dot.dot-active { background:#34d399; }
+    .summary-cards .online-dot.dot-zero { background:rgba(52,211,153,.40); }
+    .summary-cards .warning-dot.dot-active { background:#fbbf24; }
+    .summary-cards .warning-dot.dot-zero { background:rgba(251,191,36,.40); }
+    .summary-cards .critical-dot.dot-active { background:#f43f5e; }
+    .summary-cards .critical-dot.dot-zero { background:rgba(244,63,94,.40); }
+    .summary-cards .offline-dot.dot-active { background:#ef4444; }
+    .summary-cards .offline-dot.dot-zero { background:rgba(239,68,68,.40); }
+    .summary-cards .spike-dot.dot-active { background:#fb923c; }
+    .summary-cards .spike-dot.dot-zero { background:rgba(251,146,60,.40); }
+    html[data-theme='light'] body main .summary-cards .card-online.is-active .card-num { color:#059669; }
+    html[data-theme='light'] body main .summary-cards .card-warning.is-active .card-num { color:#d97706; }
+    html[data-theme='light'] body main .summary-cards .card-critical.is-active .card-num { color:#e11d48; }
+    html[data-theme='light'] body main .summary-cards .card-offline.is-active .card-num { color:#dc2626; }
+    html[data-theme='light'] body main .summary-cards .card-spike.is-active .card-num { color:#ea580c; }
+    html[data-theme='light'] body main .summary-cards .card-total .card-num { color:#0f172a; }
     .dashboard-device-management { margin-top:var(--tp-space-4); }
     .dashboard-device-management .device-toolbar { gap:var(--tp-space-2); margin:var(--tp-space-3) 0; }
     .dashboard-device-management .device-toolbar [role=alert] { color:var(--tp-danger-text); }
     .dashboard-table-scroll #dash-table { font-variant-numeric:tabular-nums; }
+    .dashboard-table-scroll #dash-table thead th { font-size:.6875rem; letter-spacing:.05em; text-transform:uppercase; }
+    .dashboard-table-scroll #dash-table td { padding:.34rem .6rem; white-space:nowrap; }
+    .dashboard-table-scroll #dash-table td:nth-child(7),.dashboard-table-scroll #dash-table td:nth-child(8) { font-family:ui-monospace,Consolas,monospace; }
+    .dashboard-table-scroll #dash-table .device-tags { flex-wrap:nowrap; margin-top:0; }
+    .dashboard-table-scroll #dash-table td:nth-child(6) .status-online { padding:0; border:0; background:transparent; color:var(--tp-ok-text); }
+    .dashboard-table-scroll #dash-table td:nth-child(6) .status-online::before { content:''; display:inline-block; width:7px; height:7px; margin-right:.4rem; border-radius:50%; background:currentColor; vertical-align:middle; }
+    .dashboard-table-scroll #dash-table td:nth-child(6) :is(.status-warning,.status-critical,.status-offline) { display:inline-block; padding:.12rem .45rem; border:1px solid; border-radius:999px; font-size:.75rem; }
+    .dashboard-table-scroll #dash-table td:nth-child(6) .status-warning { color:#fcd34d; border-color:#92400e; background:rgba(245,158,11,.12); }
+    .dashboard-table-scroll #dash-table td:nth-child(6) :is(.status-critical,.status-offline) { color:#fca5a5; border-color:#991b1b; background:rgba(239,68,68,.12); }
+    html[data-theme='light'] .dashboard-table-scroll #dash-table td:nth-child(6) .status-warning { color:#92400e; }
+    html[data-theme='light'] .dashboard-table-scroll #dash-table td:nth-child(6) :is(.status-critical,.status-offline) { color:#991b1b; }
+    .dashboard-table-scroll #dash-table .device-action-button { padding:.25rem .5rem; }
+    @media (hover:hover) { .dashboard-table-scroll #dash-table .device-action-button { opacity:0; } .dashboard-table-scroll #dash-table tr:hover .device-action-button,.dashboard-table-scroll #dash-table tr:focus-within .device-action-button { opacity:1; } }
     .dashboard-table-scroll #dash-table .dashboard-ip { font-family:monospace; }
     .dashboard-table-scroll #dash-table .dashboard-ip a { color:var(--tp-accent); text-decoration:underline; }
     .dashboard-table-scroll .empty, .dashboard-alert-scroll .empty { color:var(--tp-muted); }
     .dashboard-table-scroll .empty .btn { margin-left:var(--tp-space-2); }
     .dashboard-recent-alerts table { font-variant-numeric:tabular-nums; }
+    .dashboard-recent-alerts th { font-size:.6875rem; letter-spacing:.05em; text-transform:uppercase; }
+    .dashboard-recent-alerts td { padding:.4rem .6rem; white-space:nowrap; }
+    .dashboard-recent-alerts .timestamp { font-family:monospace; }
+    .dashboard-recent-alerts .dashboard-alert-details { max-width:32rem; overflow:hidden; text-overflow:ellipsis; }
+    .dashboard-recent-alerts :is(.sev-warning,.sev-critical) { display:inline-block; padding:.12rem .45rem; border:1px solid; border-radius:999px; font-size:.75rem; }
+    .dashboard-recent-alerts .sev-warning { color:#fcd34d; border-color:#92400e; background:rgba(245,158,11,.12); }
+    .dashboard-recent-alerts .sev-critical { color:#fca5a5; border-color:#991b1b; background:rgba(239,68,68,.12); }
+    html[data-theme='light'] .dashboard-recent-alerts .sev-warning { color:#92400e; }
+    html[data-theme='light'] .dashboard-recent-alerts .sev-critical { color:#991b1b; }
     .health-meter { display:inline-block; width:4rem; height:.5rem; margin-left:.5rem; vertical-align:middle; overflow:hidden; background:#334155; border-radius:4px; }
     .health-meter-fill { display:block; height:100%; background:currentColor; }
     html[data-theme='light'] .health-meter { background:#e2e8f0; }
@@ -5592,18 +5758,44 @@ const DASHBOARD_CSS: &str = "<style>
     html[data-theme='light'] .dashboard-table-scroll { border-color:#cbd5e1; background:#fff; }
     .dashboard-table-scroll #dash-table { min-width:760px; border:0; border-radius:0; }
     .dashboard-table-scroll #dash-table thead th { position:sticky; top:0; z-index:2; }
-    .dashboard-attention { display:none; margin:0 0 var(--tp-space-4); padding:var(--tp-space-3) var(--tp-space-4); border:1px solid #7f1d1d; border-left:4px solid #ef4444; border-radius:.5rem; background:rgba(127,29,29,.18); }
+    .dashboard-attention { display:none; margin:0 0 var(--tp-space-4); padding:var(--tp-space-3) var(--tp-space-4); border:1px solid #1e293b; border-radius:.75rem; background:rgba(15,23,42,.70); }
     .dashboard-attention.has-items { display:block; }
-    .dashboard-attention h2 { margin:0 0 var(--tp-space-2); color:#fecaca; font-size:var(--tp-text-base); }
-    html[data-theme='light'] .dashboard-attention { background:#fef2f2; border-color:#fca5a5; }
-    html[data-theme='light'] .dashboard-attention h2 { color:#991b1b; }
-    .attention-list { display:flex; flex-wrap:wrap; gap:var(--tp-space-2); margin:0; padding:0; list-style:none; }
-    .attention-item { display:inline-flex; align-items:center; gap:var(--tp-space-2); padding:var(--tp-space-1) var(--tp-space-2); border:1px solid rgba(248,113,113,.35); border-radius:.35rem; background:rgba(15,23,42,.4); font-size:var(--tp-text-sm); }
-    html[data-theme='light'] .attention-item { background:#fff; border-color:#fecaca; }
-    .attention-item a { color:#fca5a5; font-weight:600; text-decoration:none; }
-    html[data-theme='light'] .attention-item a { color:#b91c1c; }
-    .attention-reason { color:#fecaca; }
-    html[data-theme='light'] .attention-reason { color:#991b1b; }
+    .dashboard-attention h2 { margin:0; color:var(--tp-text); font-size:var(--tp-text-base); }
+    html[data-theme='light'] .dashboard-attention { background:#fff; border-color:#cbd5e1; }
+    .dashboard-attention .attention-heading { display:flex; align-items:center; justify-content:space-between; gap:.75rem; margin-bottom:.75rem; }
+    .attention-summary-list { display:flex; gap:.35rem; flex-wrap:wrap; }
+    .attention-summary { border-radius:999px; padding:.2rem .55rem; font-size:.72rem; font-weight:700; cursor:pointer; }
+    .attention-summary-critical { color:#fecdd3; border:1px solid rgba(244,63,94,.45); background:rgba(244,63,94,.16); }
+    .attention-summary-offline { color:#fecaca; border:1px solid rgba(239,68,68,.45); background:rgba(239,68,68,.16); }
+    .attention-summary-warning { color:#fde68a; border:1px solid rgba(245,158,11,.35); background:rgba(245,158,11,.12); }
+    html[data-theme='light'] .attention-summary-critical { color:#be123c; }
+    html[data-theme='light'] .attention-summary-offline { color:#b91c1c; }
+    html[data-theme='light'] .attention-summary-warning { color:#92400e; }
+    .attention-list { display:flex; flex-wrap:wrap; gap:.45rem; margin:0; padding:0; list-style:none; }
+    .attention-item { display:inline-flex; align-items:center; gap:.45rem; max-width:100%; padding:.35rem .55rem; border-radius:.45rem; font-size:.78rem; }
+    .attention-item a { color:inherit; font-weight:600; text-decoration:none; }
+    .attention-dot { width:.5rem; height:.5rem; flex:none; border-radius:999px; }
+    .attention-critical { color:#fff; border:1px solid rgba(244,63,94,.45); background:rgba(244,63,94,.15); }
+    .attention-critical:hover { background:rgba(244,63,94,.25); }
+    .attention-critical .attention-dot { background:#f43f5e; }
+    .attention-critical .attention-reason { color:#fda4af; background:rgba(244,63,94,.20); }
+    .attention-offline { color:#fecaca; border:1px solid rgba(239,68,68,.45); background:rgba(239,68,68,.14); }
+    .attention-offline .attention-dot { background:#ef4444; }
+    .attention-warning { color:#cbd5e1; border:1px solid rgba(245,158,11,.30); background:rgba(245,158,11,.10); }
+    .attention-warning:hover { background:rgba(245,158,11,.20); }
+    .attention-warning .attention-dot { background:#fbbf24; }
+    .attention-warning .attention-reason { color:#fcd34d; }
+    .attention-reason { margin-left:.1rem; padding:.12rem .35rem; border-radius:.25rem; font-size:.68rem; font-weight:700; white-space:nowrap; }
+    html[data-theme='light'] .attention-critical { color:#881337; }
+    html[data-theme='light'] .attention-critical .attention-reason { color:#9f1239; }
+    html[data-theme='light'] .attention-offline { color:#991b1b; }
+    html[data-theme='light'] .attention-warning { color:#334155; }
+    html[data-theme='light'] .attention-warning .attention-reason { color:#92400e; }
+    .attention-toggle { margin-top:.65rem; padding:.25rem .55rem; border:1px solid var(--tp-border); border-radius:.4rem; background:transparent; color:var(--tp-muted); font-size:.72rem; cursor:pointer; }
+    .dashboard-utilities #dashboard-refresh { height:2rem; padding:.2rem .75rem; border:1px solid #334155; border-radius:.5rem; background:rgba(15,23,42,.60); color:#e2e8f0; font-size:.75rem; font-weight:600; }
+    .dashboard-utilities #dashboard-refresh:hover { border-color:#475569; background:#1e293b; }
+    html[data-theme='light'] .dashboard-utilities #dashboard-refresh { border-color:#cbd5e1; background:#fff; color:#334155; }
+    html[data-theme='light'] .dashboard-utilities #dashboard-refresh:hover { border-color:#94a3b8; background:#f1f5f9; }
     .sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
   #dash-table th { user-select:none; white-space:nowrap; }
   #dash-table th button { display:block; width:100%; padding:0; border:0; background:transparent; color:inherit; font:inherit; text-align:left; letter-spacing:inherit; text-transform:inherit; cursor:pointer; }
@@ -5623,6 +5815,19 @@ const DASHBOARD_CSS: &str = "<style>
   .btn-row-danger { background:#7f1d1d; color:#fecaca; border:1px solid #991b1b; padding:.3rem .55rem; border-radius:.35rem; font-size:.78rem; cursor:pointer; }
   .btn-row-danger:hover:not(:disabled) { background:#991b1b; }
   .btn-row-danger:disabled { opacity:.55; cursor:not-allowed; }
+  @media print {
+    body.enterprise-layout nav.enterprise-sidebar,body.enterprise-layout .enterprise-header,body.enterprise-layout .enterprise-sidebar-overlay,body.enterprise-layout #maintenance-area,
+    .dashboard-utilities button,.dashboard-device-management .device-toolbar,#device-filters,#dashboard-selection { display:none !important; }
+    body.enterprise-layout main { width:100% !important; margin:0 !important; padding:0 !important; }
+    .dashboard-table-scroll,.dashboard-alert-scroll { max-height:none; overflow:visible; border:0; }
+    .dashboard-table-scroll #dash-table { min-width:0; width:100%; font-size:9px; }
+    .dashboard-table-scroll #dash-table thead th,.dashboard-table-scroll #dash-table td { position:static; padding:2px; white-space:normal; overflow-wrap:anywhere; }
+    .dashboard-table-scroll #dash-table th:first-child,.dashboard-table-scroll #dash-table td:first-child:not(.empty),.dashboard-table-scroll #dash-table th:last-child,.dashboard-table-scroll #dash-table td:last-child:not(.empty) { display:none; }
+    .dashboard-table-scroll #dash-table .dashboard-ip { white-space:nowrap; }
+    .dashboard-recent-alerts table { width:100%; table-layout:fixed; font-size:9px; }
+    .dashboard-recent-alerts td { white-space:normal; overflow-wrap:anywhere; }
+    .dashboard-recent-alerts .dashboard-alert-details { max-width:none; overflow:visible; }
+  }
 </style>";
 
 const DISCOVERY_CSS: &str = "<style>
@@ -5676,6 +5881,32 @@ const DISCOVERY_CSS: &str = "<style>
     html[data-theme='light'] body main #register-result.reg-success { background:#f0fdf4; border-color:#86efac; color:#166534; }
     html[data-theme='light'] .badge-registered { background:#dbeafe; color:#1d4ed8; }
     html[data-theme='light'] .host-hint.warn { color:#b45309; }
+    .discovery-description { margin:.25rem 0 1rem; color:var(--tp-muted); font-size:.75rem; }
+    .discovery-results-toolbar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.75rem; margin-bottom:.75rem; }
+    .discovery-results-toolbar h2 { margin:0; }
+    .discovery-search { display:flex; align-items:center; gap:.5rem; width:min(24rem,100%); height:36px; padding:0 .6rem; border:1px solid var(--tp-border); border-radius:6px; background:var(--tp-surface); }
+    .discovery-search:focus-within { outline:2px solid var(--tp-accent); outline-offset:2px; }
+    .discovery-search svg { flex:none; width:16px; height:16px; color:var(--tp-muted); }
+    .discovery-search input { flex:1; min-width:0; border:0; outline:0; background:transparent; color:var(--tp-text); font:inherit; font-size:.8rem; }
+    .discovery-search input::-webkit-search-cancel-button { display:none; }
+    .discovery-search button { border:0; background:transparent; color:var(--tp-muted); font-size:1.15rem; cursor:pointer; }
+    .discovery-search button[hidden] { display:none; }
+    #results-table th { padding:.55rem .65rem; font-size:.6875rem; letter-spacing:.06em; white-space:nowrap; }
+    #results-table td { padding:.3rem .65rem; height:40px; }
+    #results-table .register-device { min-height:30px; padding:.2rem .55rem; }
+    #results-table tr[hidden] { display:none; }
+    #results-table .discovery-ip { font-family:ui-monospace,Consolas,monospace; font-variant-numeric:tabular-nums; white-space:nowrap; }
+    .discovery-device-name { display:block; max-width:18rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    #results-table .status-online::before { content:''; display:inline-block; width:7px; height:7px; margin-right:.4rem; border-radius:50%; background:currentColor; vertical-align:middle; }
+    #results-table .status-offline, #results-table .status-critical { padding:.15rem .5rem; border:1px solid rgba(248,113,113,.35); border-radius:999px; background:rgba(248,113,113,.1); }
+    .badge-registered { padding:0; background:transparent; color:#4ade80; }
+    .badge-registered::before { content:'\\2713 '; }
+    html[data-theme='light'] .badge-registered { background:transparent; color:#15803d; }
+    #register-action { padding:.5rem .75rem; border:1px solid var(--tp-border); border-radius:.5rem; background:var(--tp-raised); }
+    #register-action .btn-register { min-height:32px; padding:.3rem .75rem; font-size:.8rem; }
+    #discovery-no-matches { padding:.75rem 0; color:var(--tp-muted); font-size:.8rem; }
+    @media (hover:hover) and (pointer:fine) { #results-table .register-device { opacity:0; } #results-table tr:hover .register-device, #results-table tr:focus-within .register-device { opacity:1; } }
+    @media print { .discovery-results-scroll { overflow:visible; } #results-table { min-width:0; } .discovery-search, #register-action, #results-table input, #results-table .register-device { display:none; } .discovery-device-name { max-width:none; white-space:normal; overflow:visible; } }
   #topology-section { display:none; margin-top:1.25rem; }
   .topology-header { display:flex; flex-wrap:wrap; align-items:center; gap:.6rem; margin-bottom:.6rem; }
   .topology-toolbar { margin-left:auto; display:flex; flex-wrap:wrap; gap:.35rem; }
@@ -5737,6 +5968,7 @@ const DISCOVERY_CSS: &str = "<style>
 
 const DISCOVERY_HTML: &str = "<main>
   <h1 data-i18n='discovery_title'>Device Discovery</h1>
+  <p class='discovery-description' data-i18n='discovery_description'>Discover devices by network range or map their connections.</p>
 
   <div class='scan-form' id='scan-form'>
         <div class='form-group discovery-community'>
@@ -5829,11 +6061,16 @@ const DISCOVERY_HTML: &str = "<main>
   </div>
 
   <div id='results-section'>
-    <h2 style='margin:0 0 .75rem' id='results-title' data-i18n='scan_results'>Scan Results</h2>
+    <div class='discovery-results-toolbar'><h2 id='results-title' data-i18n='scan_results'>Scan Results</h2>
+      <div class='discovery-search'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' aria-hidden='true'><path d='M21 21l-4.4-4.4M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0'/></svg>
+        <input id='discovery-search' type='search' data-i18n-placeholder='discovery_search' placeholder='Search scan results by IP, name, or status' aria-label='Search scan results by IP, name, or status'>
+        <button id='discovery-search-clear' type='button' hidden title='Clear search' aria-label='Clear search' data-i18n-title='discovery_clear_search'>&#215;</button>
+      </div>
+    </div>
     <div class='discovery-results-scroll' role='region' tabindex='0' aria-label='Scan Results'><table id='results-table'>
       <thead>
         <tr>
-          <th style='width:2.5rem'><input type='checkbox' id='select-all' onchange='toggleAll(this)' data-i18n-title='select_all'></th>
+          <th style='width:2.5rem'><input type='checkbox' id='select-all' onchange='toggleAll(this)' title='Select all visible devices' aria-label='Select all visible devices' data-i18n-title='discovery_select_visible'></th>
           <th data-i18n='ip_address'>IP</th>
           <th data-i18n='hostname'>Hostname</th>
           <th data-i18n='status'>Status</th>
@@ -5842,6 +6079,7 @@ const DISCOVERY_HTML: &str = "<main>
       </thead>
             <tbody id='results-body'></tbody>
         </table></div>
+    <p id='discovery-no-matches' hidden data-i18n='no_matching_devices'>No devices match the search and filters.</p>
     <div id='register-action' style='display:none;margin-top:1rem;align-items:center;gap:1rem'>
       <button class='btn btn-register' id='register-btn' onclick='registerSelected()' data-i18n='register_selected'>&#10003; Register Selected</button>
       <span id='select-count' style='font-size:.85rem;color:#94a3b8'></span>

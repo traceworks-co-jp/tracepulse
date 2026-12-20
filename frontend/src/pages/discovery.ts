@@ -51,6 +51,10 @@ function t(key: string): string { return typeof window.t === "function" ? window
 function el<T extends HTMLElement>(id: string): T { return document.getElementById(id) as T; }
 function maxDiscoveryCidrs(): number | null { return window.TRACEPULSE_DISCOVERY_LIMITS?.maxCidrs ?? null; }
 function existingIps(): Set<string> { return window.DISCOVERY_EXISTING ??= new Set<string>(); }
+function statusLabel(status?: string): string {
+    const value = status?.trim().toLowerCase() || "unknown";
+    return ["online", "offline", "warning", "critical", "unknown"].includes(value) ? t(`dashboard_${value}`) : status || t("dashboard_unknown");
+}
 
 function cidrHostCount(cidr: string): number | null {
     const match = cidr.match(/^\d+\.\d+\.\d+\.\d+\/(\d+)$/);
@@ -85,6 +89,9 @@ export function updateHint(): void {
 
 function applyPageLanguage(_lang?: string): void {
     window.refreshTopologyTexts?.();
+    for (const [id, key] of [["discovery-search", "discovery_search"], ["discovery-search-clear", "discovery_clear_search"], ["select-all", "discovery_select_visible"]]) {
+        el<HTMLElement>(id).setAttribute("aria-label", t(key));
+    }
     updateRegistrationRows();
     showRegistrationSummary();
 }
@@ -194,13 +201,14 @@ function renderResults(devices: DiscoveryDevice[], scanned: number, total: numbe
     resultRows = new Map();
     registrationSummary = null;
     el<HTMLElement>("register-result").style.display = "none";
+    el<HTMLInputElement>("discovery-search").value = "";
     const tbody = el<HTMLTableSectionElement>("results-body");
     tbody.innerHTML = "";
     el<HTMLElement>("results-title").textContent = `${t("scan_results_label")} - ${devices.length} ${t("found")} (scanned ${scanned}/${total}, ${elapsed}s)`;
     if (devices.length === 0) tbody.innerHTML = `<tr><td colspan='5' class='empty'>${t("no_snmp_devices_found")}</td></tr>`;
     devices.forEach((device) => {
         const row = document.createElement("tr");
-        row.innerHTML = `<td><input type='checkbox' class='row-cb' aria-label="${esc(`${t("select_device")} ${device.ip}`)}"></td><td>${esc(device.ip)}</td><td>${esc(device.name || "")}</td><td><span class='${deviceStatusClass(device.status)}'>${esc(device.status || "unknown")}</span></td><td class='registration-cell'></td>`;
+        row.innerHTML = `<td><input type='checkbox' class='row-cb' aria-label="${esc(`${t("select_device")} ${device.ip}`)}"></td><td class='discovery-ip'>${esc(device.ip)}</td><td><span class='discovery-device-name' title="${esc(device.name || "")}">${esc(device.name || "")}</span></td><td><span class='discovery-status ${deviceStatusClass(device.status)}'>${esc(statusLabel(device.status))}</span></td><td class='registration-cell'></td>`;
         const checkbox = row.querySelector<HTMLInputElement>("input")!;
         checkbox.dataset.ip = device.ip;
         checkbox.onchange = updateRegisterBtn;
@@ -215,23 +223,44 @@ function renderResults(devices: DiscoveryDevice[], scanned: number, total: numbe
 export function updateRegisterBtn(): void {
     const selectable = [...resultRows.values()].filter(state => !existingIps().has(state.device.ip));
     const count = selectable.filter(state => state.checkbox.checked).length;
+    const hiddenCount = selectable.filter(state => state.checkbox.checked && state.row.hidden).length;
+    const visible = selectable.filter(state => !state.row.hidden);
+    const visibleCount = visible.filter(state => state.checkbox.checked).length;
     el<HTMLElement>("register-action").style.display = count > 0 ? "flex" : "none";
-    el<HTMLElement>("select-count").textContent = count ? `${count} ${t("selected")}` : "";
+    el<HTMLElement>("select-count").textContent = count ? `${count} ${t("selected")}${hiddenCount ? ` ${t("discovery_hidden_selected").replace("{count}", String(hiddenCount))}` : ""}` : "";
     const button = el<HTMLButtonElement>("register-btn");
     button.disabled = registrationBusy || count === 0;
     button.textContent = registrationBusy ? t("registering") : `${t("register")} (${count})`;
     const master = el<HTMLInputElement>("select-all");
-    master.disabled = registrationBusy || selectable.length === 0;
-    master.checked = selectable.length > 0 && count === selectable.length;
-    master.indeterminate = count > 0 && count < selectable.length;
+    master.disabled = registrationBusy || visible.length === 0;
+    master.checked = visible.length > 0 && visibleCount === visible.length;
+    master.indeterminate = visibleCount > 0 && visibleCount < visible.length;
 }
-export function toggleAll(master: HTMLInputElement): void { document.querySelectorAll<HTMLInputElement>(".row-cb:not(:disabled)").forEach((checkbox) => { checkbox.checked = master.checked; }); updateRegisterBtn(); }
+export function toggleAll(master: HTMLInputElement): void {
+    for (const state of resultRows.values()) if (!state.checkbox.disabled && !state.row.hidden) state.checkbox.checked = master.checked;
+    updateRegisterBtn();
+}
+
+function filterResults(): void {
+    const rawQuery = el<HTMLInputElement>("discovery-search").value;
+    const query = rawQuery.trim().toLocaleLowerCase();
+    let matches = 0;
+    for (const state of resultRows.values()) {
+        const values = [state.device.ip, state.device.name || "", state.device.status || "unknown", statusLabel(state.device.status), existingIps().has(state.device.ip) ? t("registered") : ""];
+        state.row.hidden = !!query && !values.some(value => value.toLocaleLowerCase().includes(query));
+        if (!state.row.hidden) matches++;
+    }
+    el<HTMLButtonElement>("discovery-search-clear").hidden = !rawQuery;
+    el<HTMLElement>("discovery-no-matches").hidden = !query || resultRows.size === 0 || matches > 0;
+    updateRegisterBtn();
+}
 
 function updateRegistrationRows(): void {
     document.querySelector(".discovery-results-scroll")?.setAttribute("aria-label", t("scan_results_label"));
     for (const state of resultRows.values()) {
         const ip = state.device.ip;
         const registered = existingIps().has(ip);
+        state.row.querySelector<HTMLElement>(".discovery-status")!.textContent = statusLabel(state.device.status);
         state.checkbox.disabled = registered || registrationBusy;
         state.checkbox.setAttribute("aria-label", `${t("select_device")} ${ip}`);
         if (registered) { state.checkbox.checked = false; state.error = undefined; }
@@ -254,7 +283,7 @@ function updateRegistrationRows(): void {
             }
         }
     }
-    updateRegisterBtn();
+    filterResults();
     document.querySelectorAll<HTMLButtonElement>("#manual-box button").forEach(button => { button.disabled = registrationBusy; });
 }
 
@@ -347,6 +376,10 @@ export async function addManual(): Promise<void> {
 
 window.addManual = addManual; window.cancelScan = cancelScan; window.hideManual = hideManual; window.registerSelected = registerSelected; window.runTopologyOnly = runTopologyOnly; window.showManual = showManual; window.startScan = startScan; window.toggleAll = toggleAll; window.updateHint = updateHint; window.updateRegisterBtn = updateRegisterBtn;
 window.applyPageLanguage = applyPageLanguage;
+el<HTMLInputElement>("discovery-search").addEventListener("input", filterResults);
+el<HTMLButtonElement>("discovery-search-clear").addEventListener("click", () => {
+    const search = el<HTMLInputElement>("discovery-search"); search.value = ""; filterResults(); search.focus();
+});
 const manualCommunity = document.getElementById("manual-community");
 manualCommunity?.parentElement?.insertAdjacentHTML("afterend", credentialFields("manual-snmp", false, false));
 for (const id of ["community", "manual-community"]) {

@@ -78,7 +78,11 @@ export function saveNotifications(): Promise<boolean> {
     return fetch("/api/notifications", { method: "POST", headers: { "Content-Type": "application/json", ...window.tracepulseRequestHeaders?.() }, body: JSON.stringify(notificationsPayload()) })
         .then((response) => response.json())
         .then((data: { ok?: boolean; error?: string }) => {
-            if (data.ok) { showNotifyToast(true, t("notifications_saved")); return true; }
+            if (data.ok) {
+                showNotifyToast(true, t("notifications_saved"));
+                window.dispatchEvent(new Event("tracepulse-settings-saved"));
+                return true;
+            }
             showNotifyToast(false, data.error || "Unknown error"); return false;
         })
         .catch((error: unknown) => { showNotifyToast(false, String(error)); return false; });
@@ -100,6 +104,8 @@ window.testNotification = testNotification;
 window.registerTranslations?.({
     en: {
         notify_destinations: "Alerting & Destinations",
+        notify_enabled: "Enabled",
+        notify_disabled: "Disabled",
         notify_enable_slack: "Enable Slack",
         notify_enable_teams: "Enable Teams",
         notify_enable_syslog: "Enable Syslog",
@@ -139,6 +145,8 @@ window.registerTranslations?.({
     },
     ja: {
         notify_destinations: "アラート通知と送信先",
+        notify_enabled: "有効",
+        notify_disabled: "無効",
         notify_enable_slack: "Slack を有効にする",
         notify_enable_teams: "Teams を有効にする",
         notify_enable_syslog: "Syslog を有効にする",
@@ -178,6 +186,11 @@ window.registerTranslations?.({
     },
 });
 window.applyLanguage?.();
+window.addEventListener("tracepulse-language-change", () => {
+    document.querySelectorAll<HTMLElement>(".destination-card").forEach(card => {
+        card.dispatchEvent(new Event("tracepulse-notification-language-change"));
+    });
+});
 fetch("/api/notifications").then(async response => {
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     return await response.json() as NotificationSettings & { error?: string };

@@ -60,6 +60,7 @@ export function applyTheme(theme = currentTheme()): void {
 }
 
 export function applyLanguage(lang = currentLanguage()): void {
+    try { localStorage.setItem("tracepulse-lang", lang); } catch { /* ignore */ }
     document.documentElement.lang = lang;
     const languageSelect = document.getElementById("lang-select") as HTMLSelectElement | null;
     if (languageSelect && languageSelect.value !== lang) languageSelect.value = lang;

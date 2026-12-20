@@ -9,7 +9,7 @@ TracePulse 全体の構成、起動経路、責務分割、データの流れを
 - 単一バイナリ構成
 - CLI/TUI と WebGUI の共存
 - SQLite 永続化
-- SNMP v2c ベース監視
+- SNMP v2c / v3 監視
 
 ## 構成方針
 

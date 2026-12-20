@@ -75,6 +75,7 @@ test("SNMP diagnostics stops its timer on connection failure", async ({ page }) 
         await new Promise<void>(resolve => { fail = resolve; });
         await route.abort("failed");
     });
+
     await page.clock.install();
     await page.locator("#diag-ip").fill("192.0.2.1");
     await page.locator("#diag-run-btn").click();
@@ -86,4 +87,22 @@ test("SNMP diagnostics stops its timer on connection failure", async ({ page }) 
     expect(error).toContain("Failed to fetch");
     await page.clock.fastForward(3000);
     await expect(page.locator("#diag-progress")).toHaveText(error!);
+});
+
+test("diagnostic tables scroll without hiding identifiers and use quiet normal states", async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 800 });
+    await page.goto("/diagnostics");
+    await page.evaluate(() => {
+        const content = document.createElement("section");
+        content.innerHTML = `<h3 id="test-heading">Sensors</h3><div class="diag-table-scroll" role="region" tabindex="0" aria-labelledby="test-heading"><table class="probe-table"><thead><tr><th>Sensor</th><th>OID</th><th>Value</th><th>Status</th></tr></thead><tbody><tr><td>Temperature sensor</td><td><code>1.3.6.1.4.1.999999.100.200.300.400</code></td><td>42</td><td><span class="diag-pill ok">ok</span></td></tr></tbody></table></div>`;
+        document.querySelector("main")!.append(content);
+    });
+    const scroll = page.getByRole("region", { name: "Sensors" });
+    for (const theme of ["dark", "light"]) {
+        await page.locator("#theme-select").selectOption(theme);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+        expect(await scroll.evaluate(element => element.scrollWidth > element.clientWidth)).toBe(true);
+        await expect(scroll.locator("code")).toHaveText("1.3.6.1.4.1.999999.100.200.300.400");
+        await expect(scroll.locator(".diag-pill.ok")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    }
 });
