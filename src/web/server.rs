@@ -4743,7 +4743,9 @@ fn page_diagnostics_from_params(
                 result_html.push_str("</div>");
 
                 result_html.push_str("<div class='diag-card' style='margin-top:1rem'>");
-                result_html.push_str("<h3 id='diag-cpu-heading' data-i18n='cpu_candidates'>CPU Candidates</h3>");
+                result_html.push_str(
+                    "<h3 id='diag-cpu-heading' data-i18n='cpu_candidates'>CPU Candidates</h3>",
+                );
                 result_html.push_str("<div class='diag-table-scroll' role='region' tabindex='0' aria-labelledby='diag-cpu-heading'><table class='probe-table'><thead><tr><th data-i18n='probe'>Probe</th><th>OID</th><th data-i18n='value'>Value</th><th data-i18n='status'>Status</th></tr></thead><tbody>");
                 result_html.push_str(&render_probe_rows(&report.cpu_probes));
                 result_html.push_str("</tbody></table></div>");
