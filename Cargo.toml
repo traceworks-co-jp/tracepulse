@@ -41,3 +41,6 @@ windows-sys = { version = "0.59", features = [
     "Win32_NetworkManagement_IpHelper",
     "Win32_System_IO",
 ] }
+
+[target.'cfg(windows)'.dependencies]
+windows-service = "0.7"

@@ -97,20 +97,35 @@ jobs:
       - name: Build release binary
         run: cargo build --release --target ${{ matrix.target }}
 
-      # --- Windows コード署名処理 ---
-      - name: Setup .NET (for AzureSignTool)
+      - name: Check Windows signing configuration
         if: runner.os == 'Windows'
+        id: signing
+        shell: pwsh
+        env:
+          SIGN_CLIENT: ${{ secrets.AZURE_CLIENT_ID }}
+          SIGN_TENANT: ${{ secrets.AZURE_TENANT_ID }}
+          SIGN_VAULT: ${{ secrets.AZURE_KEYVAULT_NAME }}
+          SIGN_CERT: ${{ secrets.AZURE_CERT_NAME }}
+        run: |
+          $values = @($env:SIGN_CLIENT, $env:SIGN_TENANT, $env:SIGN_VAULT, $env:SIGN_CERT)
+          $configured = @($values | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }).Count
+          if ($configured -ne 0 -and $configured -ne $values.Count) { throw 'Incomplete Windows signing configuration.' }
+          if ($configured -eq 0) { Write-Warning 'Windows packages will be unsigned.' }
+          "enabled=$($configured -eq $values.Count)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Setup .NET (for AzureSignTool)
+        if: runner.os == 'Windows' && steps.signing.outputs.enabled == 'True'
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
 
       - name: Install AzureSignTool
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && steps.signing.outputs.enabled == 'True'
         shell: pwsh
         run: dotnet tool install --global AzureSignTool --version 6.0.0
 
       - name: Azure Login (OIDC)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && steps.signing.outputs.enabled == 'True'
         uses: azure/login@v2
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
@@ -118,7 +133,7 @@ jobs:
           allow-no-subscriptions: true
 
       - name: Get Key Vault Access Token
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && steps.signing.outputs.enabled == 'True'
         id: get_token
         shell: pwsh
         run: |
@@ -130,7 +145,7 @@ jobs:
           Add-Content -Path $env:GITHUB_ENV -Value "KEYVAULT_TOKEN=$token"
 
       - name: Sign Executable with AzureSignTool
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && steps.signing.outputs.enabled == 'True'
         shell: pwsh
         env:
           AZURE_KEYVAULT_NAME: ${{ secrets.AZURE_KEYVAULT_NAME }}
@@ -149,7 +164,7 @@ jobs:
           }
 
       - name: Verify Signature
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && steps.signing.outputs.enabled == 'True'
         shell: pwsh
         run: |
           $signtool = Get-ChildItem "${env:ProgramFiles(x86)}/Windows Kits/10/bin/*/x64/signtool.exe" |
@@ -162,18 +177,32 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw "Executable signature verification failed."
           }
-      # --- ここまでコード署名 ---
-
-      - name: Package Windows binary
+      - name: Install Inno Setup 7 if needed
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path release-package | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.binary }}" release-package/
-          Copy-Item -Recurse templates release-package/templates
-          Copy-Item LICENSE-APACHE,SECURITY.md,THIRD_PARTY_LICENSES.html release-package/
-          Copy-Item third-party-notices/THIRD_PARTY_NOTICES.txt release-package/
-          Compress-Archive -Path release-package/* -DestinationPath "${{ matrix.archive }}"
+          $inno = "${env:ProgramFiles}\Inno Setup 7\ISCC.exe"
+          if (-not (Test-Path $inno)) {
+            $installer = Join-Path $env:RUNNER_TEMP 'innosetup-7.1.1-x64.exe'
+            Invoke-WebRequest -Uri 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe' -OutFile $installer
+            $signature = Get-AuthenticodeSignature $installer
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Pyrsys B\.V\.') {
+              throw 'Inno Setup installer signature verification failed.'
+            }
+            $process = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-' -Wait -PassThru
+            if ($process.ExitCode -ne 0 -or -not (Test-Path $inno)) { throw 'Inno Setup 7 installation failed.' }
+          }
+
+      - name: Package Windows installer and portable archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME -replace '^v', ''
+          $metadata = cargo metadata --format-version 1 --no-deps | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Could not read Cargo metadata.' }
+          $packageVersion = ($metadata.packages | Where-Object { $_.name -eq 'tracepulse' }).version
+          if ($version -ne $packageVersion) { throw 'Release tag must match the Cargo package version.' }
+          .\scripts\package-windows.ps1 -Version $version -SkipBuild
 
       - name: Package Unix binary
         if: runner.os != 'Windows'
@@ -187,14 +216,26 @@ jobs:
           tar -czf "${{ matrix.archive }}" -C release-package .
 
       - name: Upload build artifact
+        if: runner.os != 'Windows'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.archive }}
           path: ${{ matrix.archive }}
           if-no-files-found: error
 
-      - name: Upload signed executable
+      - name: Upload Windows packages and checksums
         if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-packages
+          path: |
+            dist/windows/TracePulse-Community-Setup-*-x64.exe
+            dist/windows/TracePulse-Community-Portable-*-x64.zip
+            dist/windows/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Upload signed executable
+        if: runner.os == 'Windows' && steps.signing.outputs.enabled == 'True'
         uses: actions/upload-artifact@v4
         with:
           name: signed-windows-executable

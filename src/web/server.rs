@@ -367,6 +367,22 @@ impl WebServer {
         &self,
         shutdown: Arc<std::sync::atomic::AtomicBool>,
     ) -> Result<(), AppError> {
+        self.start_inner(shutdown, None)
+    }
+
+    pub fn start_as_service(
+        &self,
+        shutdown: Arc<std::sync::atomic::AtomicBool>,
+        on_ready: crate::ServiceReady,
+    ) -> Result<(), AppError> {
+        self.start_inner(shutdown, Some(on_ready))
+    }
+
+    fn start_inner(
+        &self,
+        shutdown: Arc<std::sync::atomic::AtomicBool>,
+        on_ready: Option<crate::ServiceReady>,
+    ) -> Result<(), AppError> {
         let addr = format!("{}:{}", self.host, self.port);
         let listener = TcpListener::bind(&addr).map_err(|err| AppError::Io(err.to_string()))?;
         listener
@@ -397,7 +413,9 @@ impl WebServer {
         };
 
         println!("Web dashboard started on http://{}/", addr);
-        open_browser(&format!("http://{}/", addr));
+        if on_ready.is_none() {
+            open_browser(&format!("http://{}/", addr));
+        }
 
         // バックグラウンドポーリングスレッドを起動
         {
@@ -421,6 +439,10 @@ impl WebServer {
             );
         } else {
             crate::flow::FlowCollector::start(Arc::clone(&self.repository), flow_config);
+        }
+
+        if let Some(on_ready) = on_ready {
+            on_ready()?;
         }
 
         while !shutdown.load(std::sync::atomic::Ordering::Acquire) {
@@ -6701,6 +6723,59 @@ impl PollResult {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn service_readiness_waits_for_listener_and_honors_shutdown() {
+        use super::*;
+        use std::sync::atomic::Ordering;
+
+        let directory = tempfile::tempdir().unwrap();
+        let repository =
+            Repository::new(initialize_database(&directory.path().join("data.db")).unwrap())
+                .unwrap();
+        let mut config = AppConfig::default();
+        config.flow.netflow_port = 0;
+        config.flow.ipfix_port = 0;
+        config.flow.sflow_port = 0;
+        let server = WebServer::new("127.0.0.1", 0, config, repository)
+            .with_config_path(directory.path().join("config.toml"));
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let called = Arc::new(AtomicBool::new(false));
+        let callback_shutdown = Arc::clone(&shutdown);
+        let callback_called = Arc::clone(&called);
+        server
+            .start_as_service(
+                shutdown,
+                Box::new(move || {
+                    callback_called.store(true, Ordering::Release);
+                    callback_shutdown.store(true, Ordering::Release);
+                    Ok(())
+                }),
+            )
+            .unwrap();
+        assert!(called.load(Ordering::Acquire));
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let repository =
+            Repository::new(initialize_database(&directory.path().join("other.db")).unwrap())
+                .unwrap();
+        let server = WebServer::new("127.0.0.1", port, AppConfig::default(), repository);
+        let called = Arc::new(AtomicBool::new(false));
+        let callback_called = Arc::clone(&called);
+        assert!(
+            server
+                .start_as_service(
+                    Arc::new(AtomicBool::new(false)),
+                    Box::new(move || {
+                        callback_called.store(true, Ordering::Release);
+                        Ok(())
+                    }),
+                )
+                .is_err()
+        );
+        assert!(!called.load(Ordering::Acquire));
+    }
+
     #[test]
     fn interface_alert_api_validates_identity_and_persists_selection() {
         use super::*;

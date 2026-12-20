@@ -108,11 +108,25 @@ impl AppRunner {
     }
 
     pub fn run_web(self) -> Result<(), AppError> {
+        self.run_web_inner(None)
+    }
+
+    pub fn run_web_service(
+        self,
+        shutdown: Arc<std::sync::atomic::AtomicBool>,
+        on_ready: crate::ServiceReady,
+    ) -> Result<(), AppError> {
+        self.run_web_inner(Some((shutdown, on_ready)))
+    }
+
+    fn run_web_inner(self, service: Option<crate::ServiceContext>) -> Result<(), AppError> {
         println!("TracePulse WebGUI mode started");
         let repository = Repository::new(self.connection)?;
         let host = std::env::var("TRACEPULSE_WEB_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
         let server = WebServer::new(&host, self.config.web.port.get(), self.config, repository);
-        server.start()?;
-        Ok(())
+        match service {
+            Some((shutdown, on_ready)) => server.start_as_service(shutdown, on_ready),
+            None => server.start(),
+        }
     }
 }

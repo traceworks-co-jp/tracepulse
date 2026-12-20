@@ -23,7 +23,21 @@ use crate::config::{AppConfig, AppMode};
 use crate::error::AppError;
 use std::path::PathBuf;
 
+pub type ServiceReady = Box<dyn FnOnce() -> Result<(), AppError>>;
+type ServiceContext = (std::sync::Arc<std::sync::atomic::AtomicBool>, ServiceReady);
+
 pub fn run() -> Result<(), AppError> {
+    run_inner(None)
+}
+
+pub fn run_as_service(
+    shutdown: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    on_ready: ServiceReady,
+) -> Result<(), AppError> {
+    run_inner(Some((shutdown, on_ready)))
+}
+
+fn run_inner(service: Option<ServiceContext>) -> Result<(), AppError> {
     let args: Vec<String> = std::env::args().collect();
     let mode = parse_mode(&args);
 
@@ -41,8 +55,14 @@ pub fn run() -> Result<(), AppError> {
 
     let runner = AppRunner::new(config, conn).with_database_path(db_path);
     match mode {
+        AppMode::Cli if service.is_some() => Err(AppError::Validation(
+            "CLI mode is not available as a service".into(),
+        )),
         AppMode::Cli => runner.run_cli(),
-        AppMode::Web => runner.run_web(),
+        AppMode::Web => match service {
+            Some((shutdown, on_ready)) => runner.run_web_service(shutdown, on_ready),
+            None => runner.run_web(),
+        },
     }
 }
 

@@ -45,6 +45,71 @@ Download the archive for your platform from the [latest release](https://github.
 On Windows, use `tracepulse.exe --web`.
 Web UI mode is available at `http://localhost:8080` after startup.
 
+### Windows
+
+Download from the [latest release](https://github.com/traceworks-co-jp/tracepulse/releases/latest):
+
+- **Recommended — Setup:** run `TracePulse-Community-Setup-v<VERSION>-x64.exe`
+  as an administrator. It installs an automatically started Windows service.
+  Settings, `data.db`, and `secret.key` remain in `%ProgramData%\TracePulse`
+  after uninstall. The optional firewall task permits the default NetFlow,
+  IPFIX and sFlow UDP ports (2055, 4739 and 6343); configure firewall rules
+  separately if those ports are changed.
+- **Alternative — Portable:** extract `TracePulse-Community-Portable-v<VERSION>-x64.zip`
+  to a writable folder and run `start-portable.bat`. No service is registered;
+  data is stored in its `data` folder. Press Ctrl+C to stop.
+
+Open <http://127.0.0.1:8080> (or the configured Web port). Community has no
+login and listens on loopback by default; do not expose its Web UI to untrusted
+networks. Enterprise and legacy TracePulse services must be stopped before
+installing; the installer stops its own Community service for upgrades.
+
+Setup executables may be unsigned even when the application binary is signed.
+Windows SmartScreen may show a warning: verify the download against
+`SHA256SUMS.txt` obtained from a trusted release channel first, then choose
+**More info → Run anyway** only if you trust the publisher. For example:
+
+```powershell
+Get-FileHash .\TracePulse-Community-Setup-v<VERSION>-x64.exe -Algorithm SHA256
+```
+
+Compare the hash with the matching line in `SHA256SUMS.txt`. A checksum from
+the same compromised source does not establish authenticity.
+
+For a manual Enterprise migration, stop Community and Enterprise, back up
+the entire Community data directory, and use a **fresh** Enterprise data
+directory (`%ProgramData%\TracePulse Enterprise`). Copy the Community data
+files together, including `config.toml`, `data.db`, any SQLite WAL/SHM files,
+`secret.key`, and `custom_templates`, before starting Enterprise. Never
+overwrite an existing Enterprise database, configuration, or key; resolve
+conflicts with a backup and an explicit migration plan. If
+`TRACEPULSE_MASTER_KEY` was used, the same key must be available to Enterprise.
+Automatic migration is not performed.
+
+To build both packages locally with Rust, the MSVC toolchain and Inno Setup 7:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\package-windows.ps1
+```
+
+Output is written to `dist\windows`, including `SHA256SUMS.txt`.
+
+#### Windows（日本語）
+
+推奨の Setup 版は管理者として実行し、自動起動する Windows サービスを
+登録します。設定と監視データは `%ProgramData%\TracePulse` に保存され、
+アンインストール後も保持されます。Portable ZIP 版は書き込み可能な
+フォルダーに展開し、`start-portable.bat` で起動、Ctrl+C で終了します。
+Web UI は既定で <http://127.0.0.1:8080>、パスワード認証なしのローカル
+専用です。Enterprise と旧サービスの稼働中はセットアップを中止します。
+
+SmartScreen の警告時は信頼できる配布元の `SHA256SUMS.txt` と上記の
+`Get-FileHash` の結果を照合し、発行元を信頼できる場合に限り
+「詳細情報」→「実行」を選択してください。チェックサム単独では
+配布元の真正性を保証できません。Enterprise への移行は自動ではなく、
+停止・バックアップ後、空の Enterprise データ領域へ設定・DB・暗号鍵を
+まとめて移す必要があります。既存の Enterprise データは上書きしないでください。
+
 ## Screenshots
 
 ### Web UI Dashboard
