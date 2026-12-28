@@ -853,6 +853,10 @@ fn parse_template_flow_message(
     records
 }
 
+const MAX_TOTAL_TEMPLATES: usize = 4096;
+const MAX_TOTAL_ORPHANS: usize = 256;
+const MAX_TOTAL_ORPHAN_BYTES: usize = 4 * 1024 * 1024;
+
 fn cache_templates(
     format: TemplateFormat,
     exporter: IpAddr,
@@ -870,6 +874,10 @@ fn cache_templates(
         let template_id = read_u16(set, offset).unwrap_or_default();
         let field_count = read_u16(set, offset + 2).unwrap_or_default() as usize;
         offset += 4;
+        let max_possible_fields = (set.len().saturating_sub(offset)) / 4;
+        if field_count > max_possible_fields {
+            break;
+        }
         let mut fields = Vec::with_capacity(field_count);
         let mut valid = template_id >= 256;
         for _ in 0..field_count {
@@ -925,6 +933,17 @@ fn cache_templates(
                     cache.remove(&key);
                 }
             }
+            if cache.len() > MAX_TOTAL_TEMPLATES {
+                let mut all: Vec<(TemplateKey, Instant)> = cache
+                    .iter()
+                    .map(|(key, template)| (*key, template.received_at))
+                    .collect();
+                all.sort_by_key(|(_, received_at)| *received_at);
+                let excess = all.len() - MAX_TOTAL_TEMPLATES;
+                for (key, _) in all.into_iter().take(excess) {
+                    cache.remove(&key);
+                }
+            }
         }
     }
 }
@@ -952,7 +971,9 @@ fn decode_data_set(
         cache.get(&key).map(|template| template.fields.clone())
     });
     let Some(fields) = fields else {
-        if let Ok(mut cache) = orphans.lock() {
+        if set.len() <= MAX_TOTAL_ORPHAN_BYTES
+            && let Ok(mut cache) = orphans.lock()
+        {
             cache.retain(|item| item.received_at.elapsed() <= ORPHAN_TTL);
             if let Some(packet) = cache.iter_mut().find(|item| item.packet_id == packet_id) {
                 packet.data_sets.push((template_id, set.to_vec()));
@@ -986,6 +1007,24 @@ fn decode_data_set(
                     .map(|item| item.packet_id)
                     .min()
                 {
+                    cache.retain(|item| item.packet_id != oldest_packet_id);
+                } else {
+                    break;
+                }
+            }
+            let orphan_bytes = |items: &[OrphanPacket]| -> usize {
+                items
+                    .iter()
+                    .map(|item| {
+                        item.data_sets
+                            .iter()
+                            .map(|(_, data)| data.len())
+                            .sum::<usize>()
+                    })
+                    .sum()
+            };
+            while cache.len() > MAX_TOTAL_ORPHANS || orphan_bytes(&cache) > MAX_TOTAL_ORPHAN_BYTES {
+                if let Some(oldest_packet_id) = cache.iter().map(|item| item.packet_id).min() {
                     cache.retain(|item| item.packet_id != oldest_packet_id);
                 } else {
                     break;
@@ -1796,5 +1835,52 @@ mod tests {
         assert_eq!(shares[0].bytes, 1_000);
         assert_eq!(shares[0].pps, 10.0 / 3600.0);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn template_and_orphan_caches_enforce_global_bounds_and_reject_oversized_field_counts() {
+        let templates: TemplateCache = Arc::new(Mutex::new(HashMap::new()));
+        let orphans: OrphanCache = Arc::new(Mutex::new(Vec::new()));
+        let exporter = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10));
+
+        // 4-byte template header claiming 65,535 fields must not pre-allocate or panic.
+        let malformed = [0x01, 0x00, 0xff, 0xff];
+        cache_templates(TemplateFormat::Ipfix, exporter, 1, &malformed, &templates);
+        assert!(templates.lock().unwrap().is_empty());
+
+        // Distinct observation_domain_id values must still respect global MAX_TOTAL_TEMPLATES.
+        let mut valid_template = Vec::new();
+        valid_template.extend_from_slice(&256u16.to_be_bytes());
+        valid_template.extend_from_slice(&1u16.to_be_bytes());
+        valid_template.extend_from_slice(&8u16.to_be_bytes());
+        valid_template.extend_from_slice(&4u16.to_be_bytes());
+        for domain in 0..(MAX_TOTAL_TEMPLATES as u32 + 25) {
+            cache_templates(
+                TemplateFormat::Ipfix,
+                exporter,
+                domain,
+                &valid_template,
+                &templates,
+            );
+        }
+        assert!(templates.lock().unwrap().len() <= MAX_TOTAL_TEMPLATES);
+
+        // Distinct observation_domain_id values must respect global MAX_TOTAL_ORPHANS.
+        let data = [1u8; 64];
+        for id in 0..(MAX_TOTAL_ORPHANS as u64 + 25) {
+            let decoded = decode_data_set(
+                TemplateFormat::Ipfix,
+                exporter,
+                id as u32,
+                999,
+                &data,
+                &templates,
+                "2026-12-28T00:00:00Z",
+                &orphans,
+                id,
+            );
+            assert!(decoded.is_empty());
+        }
+        assert!(orphans.lock().unwrap().len() <= MAX_TOTAL_ORPHANS);
     }
 }

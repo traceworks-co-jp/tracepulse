@@ -29,6 +29,11 @@ var TracePulseTopology = (() => {
     topoZoom: () => topoZoom
   });
 
+  // frontend/src/shared/escape.ts
+  function esc(value) {
+    return String(value === null || value === void 0 ? "" : value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\x22/g, "&quot;").replace(/\x27/g, "&#39;");
+  }
+
   // frontend/src/shared/topology-map.ts
   var topologyRiskColor = (severity) => ({
     critical: "#ef4444",
@@ -384,9 +389,6 @@ html[data-theme=light] .topology-map .topo-node-state{fill:var(--map-text)}
   }
   function tf(key, params) {
     return typeof window.tf === "function" ? window.tf(key, params) : key;
-  }
-  function esc(value) {
-    return window.esc ? window.esc(value) : String(value ?? "");
   }
   function setPlaceholder(key, params = {}, text = null) {
     const box = document.getElementById("topology-empty");

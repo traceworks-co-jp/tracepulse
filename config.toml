@@ -21,7 +21,7 @@ critical = 90.0
 warning = 80.0
 
 [display]
-timezone = "jst"
+timezone = "utc"
 
 [flow]
 bind_addr = "0.0.0.0"
@@ -79,8 +79,7 @@ history_days = 30
 
 [snmp]
 cpu_oid_override = ""
-credentials_encrypted = "tpenc:v1:V0AO1/4FFOsA/kcvqY0+QejMwOVK/cAi61TkfNSVleikgt8Bdecg4zj7VeVM2SKiqib/ry+ihWuxhVjKPsG79x1YQ2vQV+G+Cga+R1WqAHo1aG5splI6Ag+Z0qIqeeY28cpuwJXhBVJvbfpNjlF6qIGu6WS/uwzHNI9zJcrKlnggaCCKiLc/MaRsGhBRX8iZZ2beRy+ya7ebv77raToPfAjue+csI//fVWGz9vltjt5QggcPq2idobMG1SFK+KEP3khLmEJ2ywy5s3CAp3AvBBW7dNvhshwa1l4CXrZdGvZYrhsUwoZLRC/T/olvWS9OGHPBS90FSlNYtWXb3WPs0SocntR91VWcOTPNGu5TUTUCuZ/+7a2wHqSkMTY67X0X8ve+dyfIPizqIXHxU1LaUQ=="
-default_community = "tpenc:v1:fDk4FY/uPqegup72ca0/AZqKCrK4jVWMOWb3KPkNjKZMsQCid1kitWka0bOBXIc9TfVlRy39R+HgLm1nLmr9m1HOhFl080KbFyn7P6uX6iXOXW3No8a7k2WFRr1r1Q=="
+default_community = "public"
 hardware_oid_overrides = []
 memory_oid_override = ""
 

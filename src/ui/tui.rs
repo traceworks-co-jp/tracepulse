@@ -472,9 +472,10 @@ fn format_tui_flags(flags: u8) -> String {
 }
 
 fn truncate_tui(value: &str, width: usize) -> String {
-    let mut result: String = value.chars().take(width).collect();
-    if value.chars().count() > width && width >= 2 {
-        result.truncate(width - 1);
+    let mut chars = value.chars();
+    let mut result: String = chars.by_ref().take(width).collect();
+    if chars.next().is_some() && width >= 2 {
+        result = value.chars().take(width - 1).collect();
         result.push('~');
     }
     format!("{result:<width$}")
@@ -3041,5 +3042,13 @@ mod tests {
         assert_eq!(modal.version, "v3");
         modal.insert_char('2');
         assert_eq!(modal.version, "v2c");
+    }
+
+    #[test]
+    fn truncate_tui_handles_multibyte_utf8_without_panicking() {
+        let truncated = truncate_tui("コアスイッチ日本語ルータ", 6);
+        assert_eq!(truncated, "コアスイッ~");
+        let short = truncate_tui("ルータ", 6);
+        assert_eq!(short.trim_end(), "ルータ");
     }
 }

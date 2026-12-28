@@ -36,6 +36,7 @@ pub struct InterfaceMonitor {
     pub tx_power_dbm: Option<f64>,
     pub in_octets: u64,
     pub out_octets: u64,
+    pub speed_bps: Option<u64>,
     pub bandwidth_utilization: f64,
 }
 
@@ -62,6 +63,7 @@ impl InterfaceMonitor {
             tx_power_dbm: None,
             in_octets: 0,
             out_octets: 0,
+            speed_bps: None,
             bandwidth_utilization: 0.0,
         }
     }
@@ -107,6 +109,7 @@ impl InterfaceMonitor {
             tx_power_dbm: None,
             in_octets,
             out_octets,
+            speed_bps: None,
             bandwidth_utilization: 0.0,
         }
     }

@@ -427,6 +427,12 @@ impl WebServer {
                 run_polling_loop_with_observer(cfg, repo, alerts, extension, None, true);
             });
         }
+        // バックグラウンド履歴クリーンアップスレッドを起動
+        let _cleanup_handle = crate::cleanup::scheduler::CleanupScheduler::spawn_background(
+            Arc::clone(&self.config),
+            Arc::clone(&self.repository),
+            Arc::clone(&shutdown),
+        );
         let flow_config = self
             .config
             .lock()
@@ -462,6 +468,7 @@ impl WebServer {
                     let limits = self.limits;
                     let web_extension = self.web_extension.clone();
                     let community_notifications = community_notifications.clone();
+                    let authority = Some(addr.clone());
                     std::thread::spawn(move || {
                         let _ = handle_connection(
                             stream,
@@ -473,6 +480,7 @@ impl WebServer {
                                 limits,
                                 web_extension,
                                 community_notifications,
+                                authority,
                             },
                         );
                     });
@@ -567,7 +575,7 @@ fn respond(
     body: String,
 ) -> Result<(), AppError> {
     let response = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n{}",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{}",
         body.len(),
         body
     );
@@ -578,7 +586,7 @@ fn respond(
 
 fn respond_app_js(mut stream: TcpStream, body: &str) -> Result<(), AppError> {
     let response = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/javascript; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-cache, must-revalidate\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n{}",
+        "HTTP/1.1 200 OK\r\nContent-Type: application/javascript; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-cache, must-revalidate\r\nConnection: close\r\n\r\n{}",
         body.len(),
         body
     );
@@ -753,13 +761,46 @@ impl CommunityNotificationContext {
     }
 }
 
-fn same_origin_request(headers: &HashMap<String, String>) -> bool {
+fn host_matches_authority(host: &str, authority: &str) -> bool {
+    if authority.starts_with("0.0.0.0:") || authority.starts_with("[::]:") {
+        return !host.is_empty() && !host.contains(['/', '\\', ' ', '\t']);
+    }
+    if host == authority {
+        return true;
+    }
+    if let Some(port) = authority.strip_prefix("127.0.0.1:") {
+        return host == format!("localhost:{port}") || host == format!("[::1]:{port}");
+    }
+    false
+}
+
+fn origin_matches_host(origin: &str, host: &str) -> bool {
+    origin == format!("http://{host}") || origin == format!("https://{host}")
+}
+
+fn community_request_allowed(
+    headers: &HashMap<String, String>,
+    authority: Option<&str>,
+    require_origin: bool,
+) -> bool {
     let Some(host) = headers.get("host") else {
         return false;
     };
-    headers
-        .get("origin")
-        .is_some_and(|origin| origin == &format!("http://{host}"))
+    if let Some(authority) = authority
+        && !host_matches_authority(host, authority)
+    {
+        return false;
+    }
+    if headers
+        .get("sec-fetch-site")
+        .is_some_and(|site| site.eq_ignore_ascii_case("cross-site"))
+    {
+        return false;
+    }
+    match headers.get("origin") {
+        Some(origin) => origin_matches_host(origin, host),
+        None => !require_origin,
+    }
 }
 
 fn is_common_alert_path(path: &str) -> bool {
@@ -890,6 +931,7 @@ struct ConnectionContext {
     limits: WebLimits,
     web_extension: Option<Arc<dyn WebExtensionProvider>>,
     community_notifications: Option<Arc<CommunityNotificationContext>>,
+    authority: Option<String>,
 }
 
 fn handle_connection(stream: TcpStream, context: ConnectionContext) -> Result<(), AppError> {
@@ -901,6 +943,7 @@ fn handle_connection(stream: TcpStream, context: ConnectionContext) -> Result<()
         limits,
         web_extension,
         community_notifications,
+        authority,
     } = context;
     let req = parse_request(&stream)?;
     let clean_path = req.path.split('?').next().unwrap_or(&req.path);
@@ -946,9 +989,20 @@ fn handle_connection(stream: TcpStream, context: ConnectionContext) -> Result<()
         }
     }
 
+    if web_extension.is_none()
+        && matches!(req.method.as_str(), "POST" | "PUT" | "DELETE")
+        && !community_request_allowed(&req.headers, authority.as_deref(), false)
+    {
+        return respond_json(
+            stream,
+            "403 Forbidden",
+            serde_json::json!({"error":"invalid request origin or host"}).to_string(),
+        );
+    }
+
     if (clean_path == "/api/alerts" || clean_path.starts_with("/api/alerts/"))
         && req.method == "POST"
-        && !same_origin_request(&req.headers)
+        && !community_request_allowed(&req.headers, authority.as_deref(), true)
     {
         return respond_json(
             stream,
@@ -969,6 +1023,13 @@ fn handle_connection(stream: TcpStream, context: ConnectionContext) -> Result<()
                 .map_err(AppError::Io);
         }
         if clean_path == "/ws/diagnostics" {
+            if !community_request_allowed(&req.headers, authority.as_deref(), false) {
+                return respond_json(
+                    stream,
+                    "403 Forbidden",
+                    serde_json::json!({"error":"invalid websocket origin or host"}).to_string(),
+                );
+            }
             let key = req
                 .headers
                 .get("sec-websocket-key")
@@ -4334,7 +4395,7 @@ fn page_device_detail(
     html.push_str("<script src='/static/js/theme.js'></script>");
     html.push_str(&format!(
         "<title>TracePulse \u{2013} {}</title>",
-        escape_json(ip)
+        escape_html(ip)
     ));
     html.push_str(COMMON_CSS);
     html.push_str(DEVICE_DETAIL_CSS);
@@ -4459,10 +4520,12 @@ fn page_device_detail(
     html.push_str("</section>");
 
     html.push_str("</main>");
-    html.push_str(&format!(
-        "<script>\nvar DEVICE_IP = '{}';\n",
-        escape_json(ip)
-    ));
+    let encoded_device_ip = serde_json::to_string(ip)
+        .unwrap_or_else(|_| "\"\"".to_string())
+        .replace('&', "\\u0026")
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e");
+    html.push_str(&format!("<script>\nvar DEVICE_IP = {encoded_device_ip};\n"));
     html.push_str("</script><script src='/static/js/i18n.js'></script>");
     html.push_str("<script src='/static/js/diagnostics.js'></script>");
     if let Some(provider) = extension {
@@ -6199,6 +6262,7 @@ fn escape_html(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+        .replace('\'', "&#39;")
 }
 
 fn parse_register_body(body: &str) -> Result<Vec<DeviceConfig>, AppError> {
@@ -6380,6 +6444,7 @@ fn run_polling_loop_with_observer(
                         sys_object_id: None,
                         template_metrics: vec![],
                         samples: vec![],
+                        interface_speeds: HashMap::new(),
                         port_states: vec![],
                     };
 
@@ -6402,20 +6467,27 @@ fn run_polling_loop_with_observer(
                             Err(error) => tracing::warn!(device = %device.ip, %error, "Optional template metric collection unavailable"),
                         }
 
-                        // インターフェース
-                        let indexes = client
-                            .discover_interface_indexes(&dev_config)
-                            .unwrap_or_else(|_| vec![1, 2, 3]);
-                        if verbose {
-                            println!(
-                                "polling: {} ({}) if_indexes={:?}",
-                                device.name, device.ip, indexes
-                            );
-                        }
-                        for if_index in indexes.iter() {
-                            match client.query_interface(&dev_config, *if_index, None) {
-                                Ok(iface) => {
-                                    result.port_states.push((iface.if_index,iface.if_name.clone(),iface.if_admin_status,iface.if_oper_status));
+                        // インターフェース（単一セッション再利用＋実ポート速度収集）
+                        match client.poll_interfaces_with_shared_session(&dev_config) {
+                            Ok(polled_ifaces) => {
+                                if verbose {
+                                    let indexes: Vec<i32> =
+                                        polled_ifaces.iter().map(|i| i.if_index).collect();
+                                    println!(
+                                        "polling: {} ({}) if_indexes={:?}",
+                                        device.name, device.ip, indexes
+                                    );
+                                }
+                                for iface in polled_ifaces {
+                                    if let Some(speed) = iface.speed_bps {
+                                        result.interface_speeds.insert(iface.if_index, speed);
+                                    }
+                                    result.port_states.push((
+                                        iface.if_index,
+                                        iface.if_name.clone(),
+                                        iface.if_admin_status,
+                                        iface.if_oper_status,
+                                    ));
                                     result.samples.push(InterfaceSample {
                                         id: None,
                                         device_id,
@@ -6442,13 +6514,13 @@ fn run_polling_loop_with_observer(
                                         sampled_at: now.clone(),
                                     });
                                 }
-                                Err(e) => {
-                                    if verbose {
-                                        eprintln!(
-                                            "polling: query_interface failed {} if_index={}: {}",
-                                            device.ip, if_index, e
-                                        );
-                                    }
+                            }
+                            Err(e) => {
+                                if verbose {
+                                    eprintln!(
+                                        "polling: interface collection failed {}: {}",
+                                        device.ip, e
+                                    );
                                 }
                             }
                         }
@@ -6580,6 +6652,11 @@ fn run_polling_loop_with_observer(
                         .ok()
                         .flatten();
                     if let Some(prev) = previous.as_ref() {
+                        let capacity_bps = result
+                            .interface_speeds
+                            .get(&sample.if_index)
+                            .copied()
+                            .unwrap_or(1_000_000_000);
                         sample.bandwidth_utilization =
                             calculate_duplex_bandwidth_utilization_from_deltas(
                                 prev.in_octets,
@@ -6587,7 +6664,7 @@ fn run_polling_loop_with_observer(
                                 prev.out_octets,
                                 sample.out_octets,
                                 interval,
-                                1_000_000_000,
+                                capacity_bps,
                             );
                     }
                     metric_events.extend(alert_config.interface_alerts(
@@ -6698,6 +6775,7 @@ struct PollResult {
     metrics: Option<crate::db::models::DeviceMetrics>,
     template_metrics: Vec<crate::snmp::client::TemplateMetricReading>,
     samples: Vec<crate::db::models::InterfaceSample>,
+    interface_speeds: HashMap<i32, u64>,
     port_states: Vec<(i32, String, Option<u32>, Option<u32>)>,
 }
 
@@ -6716,6 +6794,7 @@ impl PollResult {
             metrics: None,
             template_metrics: vec![],
             samples: vec![],
+            interface_speeds: HashMap::new(),
             port_states: vec![],
         }
     }
@@ -7343,6 +7422,7 @@ mod tests {
                     limits: server.limits,
                     web_extension: Some(Arc::new(Deny)),
                     community_notifications: None,
+                    authority: None,
                 },
             )
             .unwrap();
@@ -7440,6 +7520,7 @@ mod tests {
                         limits: server.limits,
                         web_extension: Some(Arc::new(Binary(allowed))),
                         community_notifications: None,
+                        authority: None,
                     },
                 )
                 .unwrap();
@@ -8687,7 +8768,9 @@ mod tests {
                 report
                     .warnings
                     .iter()
-                    .all(|warning| warning.contains(status))
+                    .all(|warning| warning.contains(status)),
+                "expected all warnings to contain {status}, got {:?}",
+                report.warnings
             );
             assert!(report.edges.is_empty());
         }
@@ -9138,6 +9221,58 @@ mod tests {
         assert!(page.contains("href='/alerts' data-i18n='nav_alerts'"));
         assert!(page.contains("id='alerts-page'"));
         assert!(page.contains("/static/js/alerts.js"));
+    }
+
+    #[test]
+    fn html_escaping_and_device_detail_block_reflected_xss() {
+        use super::*;
+        assert_eq!(escape_html("a'\"<>&"), "a&#39;&quot;&lt;&gt;&amp;");
+        let repository =
+            Repository::new(initialize_database(std::path::Path::new(":memory:")).unwrap())
+                .unwrap();
+        let repo = Arc::new(Mutex::new(repository));
+        let payload = "</title><script>alert(1)</script>'";
+        let page = page_device_detail(payload, &repo, None);
+        assert!(!page.contains("<script>alert(1)</script>"));
+        assert!(page.contains("&lt;/title&gt;&lt;script&gt;alert(1)&lt;/script&gt;&#39;"));
+    }
+
+    #[test]
+    fn community_origin_and_host_guard_blocks_csrf_cswsh_and_rebinding() {
+        use super::*;
+        let mut ok_headers = HashMap::new();
+        ok_headers.insert("host".into(), "127.0.0.1:8080".into());
+        ok_headers.insert("origin".into(), "http://127.0.0.1:8080".into());
+        assert!(community_request_allowed(
+            &ok_headers,
+            Some("127.0.0.1:8080"),
+            false
+        ));
+
+        let mut evil_origin = ok_headers.clone();
+        evil_origin.insert("origin".into(), "https://attacker.example".into());
+        assert!(!community_request_allowed(
+            &evil_origin,
+            Some("127.0.0.1:8080"),
+            false
+        ));
+
+        let mut cross_site = HashMap::new();
+        cross_site.insert("host".into(), "127.0.0.1:8080".into());
+        cross_site.insert("sec-fetch-site".into(), "cross-site".into());
+        assert!(!community_request_allowed(
+            &cross_site,
+            Some("127.0.0.1:8080"),
+            false
+        ));
+
+        let mut rebind = HashMap::new();
+        rebind.insert("host".into(), "rebind.attacker.example:8080".into());
+        assert!(!community_request_allowed(
+            &rebind,
+            Some("127.0.0.1:8080"),
+            false
+        ));
     }
 }
 

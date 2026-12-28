@@ -49,7 +49,7 @@ fn alert_filter_clause(filter: &AlertHistoryFilter, include_status: bool) -> (St
         values.extend((0..5).map(|_| Value::Text(query.to_string())));
     }
     if let Some(days) = filter.days {
-        clauses.push("a.created_at >= datetime('now', ?)");
+        clauses.push("datetime(a.created_at) >= datetime('now', ?)");
         values.push(Value::Text(format!("-{days} days")));
     }
     if include_status {
@@ -923,7 +923,7 @@ impl Repository {
     pub fn protocol_shares(&self, limit_seconds: i64) -> Result<Vec<ProtocolShare>, AppError> {
         if limit_seconds > 300 {
             let mut stmt = self.connection.prepare(
-                "SELECT protocol, SUM(bytes), SUM(packets), SUM(bytes) * 8.0 / MAX(1, ?1), SUM(packets) * 1.0 / MAX(1, ?1), SUM(bytes) * 100.0 / MAX(1, (SELECT SUM(bytes) FROM aggregated_flows_1m WHERE bucket_start >= datetime('now', '-' || ?1 || ' seconds'))) FROM aggregated_flows_1m WHERE bucket_start >= datetime('now', '-' || ?1 || ' seconds') GROUP BY protocol ORDER BY SUM(bytes) DESC",
+                "SELECT protocol, SUM(bytes), SUM(packets), SUM(bytes) * 8.0 / MAX(1, ?1), SUM(packets) * 1.0 / MAX(1, ?1), SUM(bytes) * 100.0 / MAX(1, (SELECT SUM(bytes) FROM aggregated_flows_1m WHERE datetime(bucket_start) >= datetime('now', '-' || ?1 || ' seconds'))) FROM aggregated_flows_1m WHERE datetime(bucket_start) >= datetime('now', '-' || ?1 || ' seconds') GROUP BY protocol ORDER BY SUM(bytes) DESC",
             )?;
             let rows = stmt
                 .query_map(params![limit_seconds], |row| {
@@ -943,9 +943,9 @@ impl Repository {
         let mut stmt = self.connection.prepare(
                 "SELECT protocol, SUM(bytes), SUM(packets), SUM(bytes) * 8.0 / MAX(1, ?1),
                     SUM(packets) * 1.0 / MAX(1, ?1),
-                    SUM(bytes) * 100.0 / MAX(1, (SELECT SUM(bytes) FROM flow_records WHERE observed_at >= datetime('now', '-' || ?1 || ' seconds')))
+                    SUM(bytes) * 100.0 / MAX(1, (SELECT SUM(bytes) FROM flow_records WHERE datetime(observed_at) >= datetime('now', '-' || ?1 || ' seconds')))
              FROM flow_records
-             WHERE observed_at >= datetime('now', '-' || ?1 || ' seconds')
+             WHERE datetime(observed_at) >= datetime('now', '-' || ?1 || ' seconds')
              GROUP BY protocol ORDER BY SUM(bytes) DESC",
         )?;
         let rows = stmt
@@ -974,11 +974,11 @@ impl Repository {
                 "SELECT protocol, SUM(bytes), SUM(packets), SUM(bytes) * 8.0 / MAX(1, ?1),
                         SUM(packets) * 1.0 / MAX(1, ?1),
                         SUM(bytes) * 100.0 / MAX(1, (SELECT SUM(bytes) FROM aggregated_conversations_1m_v2
-                            WHERE bucket_start >= datetime('now', '-' || ?1 || ' seconds')
+                            WHERE datetime(bucket_start) >= datetime('now', '-' || ?1 || ' seconds')
                               AND (?2 IS NULL OR exporter_ip = ?2)
                               AND (?3 IS NULL OR ingress_if_index = ?3 OR egress_if_index = ?3)))
                  FROM aggregated_conversations_1m_v2
-                 WHERE bucket_start >= datetime('now', '-' || ?1 || ' seconds')
+                 WHERE datetime(bucket_start) >= datetime('now', '-' || ?1 || ' seconds')
                    AND (?2 IS NULL OR exporter_ip = ?2)
                    AND (?3 IS NULL OR ingress_if_index = ?3 OR egress_if_index = ?3)
                  GROUP BY protocol ORDER BY SUM(bytes) DESC",
@@ -1001,11 +1001,11 @@ impl Repository {
             "SELECT protocol, SUM(bytes), SUM(packets), SUM(bytes) * 8.0 / MAX(1, ?1),
                     SUM(packets) * 1.0 / MAX(1, ?1),
                     SUM(bytes) * 100.0 / MAX(1, (SELECT SUM(bytes) FROM flow_records
-                        WHERE observed_at >= datetime('now', '-' || ?1 || ' seconds')
+                        WHERE datetime(observed_at) >= datetime('now', '-' || ?1 || ' seconds')
                           AND (?2 IS NULL OR exporter_ip = ?2)
                           AND (?3 IS NULL OR ingress_if_index = ?3 OR egress_if_index = ?3)))
              FROM flow_records
-             WHERE observed_at >= datetime('now', '-' || ?1 || ' seconds')
+             WHERE datetime(observed_at) >= datetime('now', '-' || ?1 || ' seconds')
                AND (?2 IS NULL OR exporter_ip = ?2)
                AND (?3 IS NULL OR ingress_if_index = ?3 OR egress_if_index = ?3)
              GROUP BY protocol ORDER BY SUM(bytes) DESC",
@@ -1039,7 +1039,7 @@ impl Repository {
                            MAX(egress_if_index) AS egress_if_index,
                            MAX(tcp_flags) AS tcp_flags
                     FROM aggregated_conversations_1m_v2
-                    WHERE bucket_start >= datetime('now', '-' || ?1 || ' seconds')
+                    WHERE datetime(bucket_start) >= datetime('now', '-' || ?1 || ' seconds')
                     GROUP BY exporter_ip, source_ip, destination_ip, source_port, destination_port, protocol
                 )
                 SELECT g.exporter_ip, g.source_ip, g.destination_ip, g.source_port, g.destination_port, g.protocol,
@@ -1087,7 +1087,7 @@ impl Repository {
                     MAX(ingress_if_index), MAX(egress_if_index), MAX(tcp_flags),
                     NULL, NULL
              FROM flow_records
-             WHERE observed_at >= datetime('now', '-' || ?1 || ' seconds')
+             WHERE datetime(observed_at) >= datetime('now', '-' || ?1 || ' seconds')
              GROUP BY exporter_ip, source_ip, destination_ip, source_port, destination_port, protocol
              ORDER BY SUM(bytes) DESC LIMIT ?2",
         )?;
@@ -1137,7 +1137,7 @@ impl Repository {
                            MAX(ingress_if_index) AS ingress_if_index, MAX(egress_if_index) AS egress_if_index,
                            MAX(tcp_flags) AS tcp_flags
                     FROM aggregated_conversations_1m_v2
-                    WHERE bucket_start >= datetime('now', '-' || ?1 || ' seconds')
+                    WHERE datetime(bucket_start) >= datetime('now', '-' || ?1 || ' seconds')
                       AND (?3 IS NULL OR exporter_ip = ?3)
                       AND (?4 IS NULL OR ingress_if_index = ?4 OR egress_if_index = ?4)
                     GROUP BY exporter_ip, source_ip, destination_ip, source_port, destination_port, protocol
@@ -1196,7 +1196,7 @@ impl Repository {
                                                      MAX(egress_if_index) AS egress_if_index,
                                                      MAX(tcp_flags) AS tcp_flags
                                         FROM flow_records
-                                        WHERE observed_at >= datetime('now', '-' || ?1 || ' seconds')
+                                        WHERE datetime(observed_at) >= datetime('now', '-' || ?1 || ' seconds')
                                             AND (?3 IS NULL OR exporter_ip = ?3)
                                             AND (?4 IS NULL OR ingress_if_index = ?4 OR egress_if_index = ?4)
                                         GROUP BY exporter_ip, source_ip, destination_ip, source_port, destination_port, protocol
@@ -1252,7 +1252,7 @@ impl Repository {
         if limit_seconds > 300 {
             let total: i64 = self.connection.query_row(
                 "SELECT COALESCE(SUM(bytes), 0) FROM aggregated_conversations_1m_v2
-                 WHERE bucket_start >= datetime('now', '-' || ?1 || ' seconds')
+                 WHERE datetime(bucket_start) >= datetime('now', '-' || ?1 || ' seconds')
                    AND (?2 IS NULL OR exporter_ip = ?2)
                    AND (?3 IS NULL OR ingress_if_index = ?3 OR egress_if_index = ?3)",
                 params![limit_seconds, exporter_ip, if_index],
@@ -1260,7 +1260,7 @@ impl Repository {
             )?;
             let mut stmt = self.connection.prepare(
                 "SELECT protocol, destination_port, SUM(bytes) FROM aggregated_conversations_1m_v2
-                 WHERE bucket_start >= datetime('now', '-' || ?1 || ' seconds')
+                 WHERE datetime(bucket_start) >= datetime('now', '-' || ?1 || ' seconds')
                    AND (?2 IS NULL OR exporter_ip = ?2)
                    AND (?3 IS NULL OR ingress_if_index = ?3 OR egress_if_index = ?3)
                  GROUP BY protocol, destination_port ORDER BY SUM(bytes) DESC LIMIT ?4",
@@ -1288,12 +1288,12 @@ impl Repository {
             "SELECT CASE WHEN destination_port = 443 THEN 'HTTPS' WHEN destination_port = 53 THEN 'DNS'
                     WHEN destination_port = 161 THEN 'SNMP' ELSE protocol END,
                     SUM(bytes), SUM(bytes) * 100.0 / MAX(1, (SELECT SUM(bytes) FROM flow_records
-                        WHERE observed_at >= datetime('now', '-' || ?1 || ' seconds')
+                        WHERE datetime(observed_at) >= datetime('now', '-' || ?1 || ' seconds')
                           AND (?2 IS NULL OR exporter_ip = ?2)
                           AND (?3 IS NULL OR ingress_if_index = ?3 OR egress_if_index = ?3))),
                     SUM(bytes) * 8.0 / MAX(1, ?1), destination_port, protocol
              FROM flow_records
-             WHERE observed_at >= datetime('now', '-' || ?1 || ' seconds')
+             WHERE datetime(observed_at) >= datetime('now', '-' || ?1 || ' seconds')
                AND (?2 IS NULL OR exporter_ip = ?2)
                AND (?3 IS NULL OR ingress_if_index = ?3 OR egress_if_index = ?3)
              GROUP BY protocol, destination_port
@@ -1319,11 +1319,11 @@ impl Repository {
     pub fn flow_summary(&self, limit_seconds: i64) -> Result<FlowSummary, AppError> {
         if limit_seconds > 300 {
             let (bytes, packets): (i64, i64) = self.connection.query_row(
-                "SELECT COALESCE(SUM(bytes),0), COALESCE(SUM(packets),0) FROM aggregated_flows_1m WHERE bucket_start >= datetime('now', '-' || ?1 || ' seconds')",
+                "SELECT COALESCE(SUM(bytes),0), COALESCE(SUM(packets),0) FROM aggregated_flows_1m WHERE datetime(bucket_start) >= datetime('now', '-' || ?1 || ' seconds')",
                 params![limit_seconds], |row| Ok((row.get(0)?, row.get(1)?))
             )?;
             let top_protocol = self.connection.query_row(
-                "SELECT protocol FROM aggregated_flows_1m WHERE bucket_start >= datetime('now', '-' || ?1 || ' seconds') GROUP BY protocol ORDER BY SUM(bytes) DESC LIMIT 1",
+                "SELECT protocol FROM aggregated_flows_1m WHERE datetime(bucket_start) >= datetime('now', '-' || ?1 || ' seconds') GROUP BY protocol ORDER BY SUM(bytes) DESC LIMIT 1",
                 params![limit_seconds], |row| row.get::<_, String>(0)
             ).unwrap_or_else(|_| "-".to_string());
             return Ok(FlowSummary {
@@ -1334,12 +1334,12 @@ impl Repository {
             });
         }
         let (bytes, packets, active): (i64, i64, i64) = self.connection.query_row(
-            "SELECT COALESCE(SUM(bytes),0), COALESCE(SUM(packets),0), COUNT(*) FROM flow_records WHERE observed_at >= datetime('now', '-' || ?1 || ' seconds')",
+            "SELECT COALESCE(SUM(bytes),0), COALESCE(SUM(packets),0), COUNT(*) FROM flow_records WHERE datetime(observed_at) >= datetime('now', '-' || ?1 || ' seconds')",
             params![limit_seconds],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
         let top_protocol = self.connection.query_row(
-            "SELECT protocol FROM flow_records WHERE observed_at >= datetime('now', '-' || ?1 || ' seconds') GROUP BY protocol ORDER BY SUM(bytes) DESC LIMIT 1",
+            "SELECT protocol FROM flow_records WHERE datetime(observed_at) >= datetime('now', '-' || ?1 || ' seconds') GROUP BY protocol ORDER BY SUM(bytes) DESC LIMIT 1",
             params![limit_seconds],
             |row| row.get::<_, String>(0),
         ).unwrap_or_else(|_| "-".to_string());
@@ -1361,7 +1361,7 @@ impl Repository {
             let (bytes, packets, active, exporters): (i64, i64, i64, i64) = self.connection.query_row(
                 "SELECT COALESCE(SUM(bytes),0), COALESCE(SUM(packets),0), COUNT(*), COUNT(DISTINCT exporter_ip)
                  FROM aggregated_conversations_1m_v2
-                 WHERE bucket_start >= datetime('now', '-' || ?1 || ' seconds')
+                 WHERE datetime(bucket_start) >= datetime('now', '-' || ?1 || ' seconds')
                    AND (?2 IS NULL OR exporter_ip = ?2)
                    AND (?3 IS NULL OR ingress_if_index = ?3 OR egress_if_index = ?3)",
                 params![limit_seconds, exporter_ip, if_index],
@@ -1380,7 +1380,7 @@ impl Repository {
         let (bytes, packets, active, exporters): (i64, i64, i64, i64) = self.connection.query_row(
             "SELECT COALESCE(SUM(bytes),0), COALESCE(SUM(packets),0), COUNT(*), COUNT(DISTINCT exporter_ip)
              FROM flow_records
-             WHERE observed_at >= datetime('now', '-' || ?1 || ' seconds')
+             WHERE datetime(observed_at) >= datetime('now', '-' || ?1 || ' seconds')
                AND (?2 IS NULL OR exporter_ip = ?2)
                AND (?3 IS NULL OR ingress_if_index = ?3 OR egress_if_index = ?3)",
             params![limit_seconds, exporter_ip, if_index],
@@ -1403,8 +1403,8 @@ impl Repository {
         limit: usize,
     ) -> Result<Vec<FlowApplicationShare>, AppError> {
         if limit_seconds > 300 {
-            let total: i64 = self.connection.query_row("SELECT COALESCE(SUM(bytes),0) FROM aggregated_conversations_1m_v2 WHERE bucket_start >= datetime('now', '-' || ?1 || ' seconds')", params![limit_seconds], |row| row.get(0))?;
-            let mut stmt = self.connection.prepare("SELECT protocol, destination_port, SUM(bytes) FROM aggregated_conversations_1m_v2 WHERE bucket_start >= datetime('now', '-' || ?1 || ' seconds') GROUP BY protocol, destination_port ORDER BY SUM(bytes) DESC LIMIT ?2")?;
+            let total: i64 = self.connection.query_row("SELECT COALESCE(SUM(bytes),0) FROM aggregated_conversations_1m_v2 WHERE datetime(bucket_start) >= datetime('now', '-' || ?1 || ' seconds')", params![limit_seconds], |row| row.get(0))?;
+            let mut stmt = self.connection.prepare("SELECT protocol, destination_port, SUM(bytes) FROM aggregated_conversations_1m_v2 WHERE datetime(bucket_start) >= datetime('now', '-' || ?1 || ' seconds') GROUP BY protocol, destination_port ORDER BY SUM(bytes) DESC LIMIT ?2")?;
             let rows = stmt
                 .query_map(params![limit_seconds, limit as i64], |row| {
                     let protocol: String = row.get(0)?;
@@ -1422,10 +1422,10 @@ impl Repository {
             return Ok(rows);
         }
         let total: i64 = self.connection.query_row(
-            "SELECT COALESCE(SUM(bytes),0) FROM flow_records WHERE observed_at >= datetime('now', '-' || ?1 || ' seconds')",
+            "SELECT COALESCE(SUM(bytes),0) FROM flow_records WHERE datetime(observed_at) >= datetime('now', '-' || ?1 || ' seconds')",
             params![limit_seconds], |row| row.get(0))?;
         let mut stmt = self.connection.prepare(
-            "SELECT protocol, destination_port, SUM(bytes) FROM flow_records WHERE observed_at >= datetime('now', '-' || ?1 || ' seconds') GROUP BY protocol, destination_port ORDER BY SUM(bytes) DESC LIMIT ?2",
+            "SELECT protocol, destination_port, SUM(bytes) FROM flow_records WHERE datetime(observed_at) >= datetime('now', '-' || ?1 || ' seconds') GROUP BY protocol, destination_port ORDER BY SUM(bytes) DESC LIMIT ?2",
         )?;
         let rows = stmt
             .query_map(params![limit_seconds, limit as i64], |row| {
@@ -1451,14 +1451,14 @@ impl Repository {
         limit: usize,
     ) -> Result<Vec<FlowEndpointShare>, AppError> {
         if limit_seconds > 300 {
-            let total: i64 = self.connection.query_row("SELECT COALESCE(SUM(bytes),0) FROM aggregated_conversations_1m_v2 WHERE bucket_start >= datetime('now', '-' || ?1 || ' seconds')", params![limit_seconds], |row| row.get(0))?;
+            let total: i64 = self.connection.query_row("SELECT COALESCE(SUM(bytes),0) FROM aggregated_conversations_1m_v2 WHERE datetime(bucket_start) >= datetime('now', '-' || ?1 || ' seconds')", params![limit_seconds], |row| row.get(0))?;
             let column = if source {
                 "source_ip"
             } else {
                 "destination_ip"
             };
             let sql = format!(
-                "SELECT {column}, SUM(bytes) FROM aggregated_conversations_1m_v2 WHERE bucket_start >= datetime('now', '-' || ?1 || ' seconds') GROUP BY {column} ORDER BY SUM(bytes) DESC LIMIT ?2"
+                "SELECT {column}, SUM(bytes) FROM aggregated_conversations_1m_v2 WHERE datetime(bucket_start) >= datetime('now', '-' || ?1 || ' seconds') GROUP BY {column} ORDER BY SUM(bytes) DESC LIMIT ?2"
             );
             let mut stmt = self.connection.prepare(&sql)?;
             let rows = stmt
@@ -1474,14 +1474,14 @@ impl Repository {
                 .collect();
             return Ok(rows);
         }
-        let total: i64 = self.connection.query_row("SELECT COALESCE(SUM(bytes),0) FROM flow_records WHERE observed_at >= datetime('now', '-' || ?1 || ' seconds')", params![limit_seconds], |row| row.get(0))?;
+        let total: i64 = self.connection.query_row("SELECT COALESCE(SUM(bytes),0) FROM flow_records WHERE datetime(observed_at) >= datetime('now', '-' || ?1 || ' seconds')", params![limit_seconds], |row| row.get(0))?;
         let column = if source {
             "source_ip"
         } else {
             "destination_ip"
         };
         let sql = format!(
-            "SELECT {column}, SUM(bytes) FROM flow_records WHERE observed_at >= datetime('now', '-' || ?1 || ' seconds') GROUP BY {column} ORDER BY SUM(bytes) DESC LIMIT ?2"
+            "SELECT {column}, SUM(bytes) FROM flow_records WHERE datetime(observed_at) >= datetime('now', '-' || ?1 || ' seconds') GROUP BY {column} ORDER BY SUM(bytes) DESC LIMIT ?2"
         );
         let mut stmt = self.connection.prepare(&sql)?;
         let rows = stmt
@@ -1499,8 +1499,9 @@ impl Repository {
     }
 
     pub fn flow_timeseries(&self, limit_seconds: i64) -> Result<Vec<FlowTimeseries>, AppError> {
-        let mut stmt = self.connection.prepare("SELECT bucket_start, protocol, SUM(bytes) FROM aggregated_flows_1m WHERE bucket_start >= datetime('now', '-' || ?1 || ' seconds') GROUP BY bucket_start, protocol ORDER BY bucket_start")?;
-        let mut by_time: HashMap<String, (f64, f64, f64)> = HashMap::new();
+        let mut stmt = self.connection.prepare("SELECT bucket_start, protocol, SUM(bytes) FROM aggregated_flows_1m WHERE datetime(bucket_start) >= datetime('now', '-' || ?1 || ' seconds') GROUP BY bucket_start, protocol ORDER BY datetime(bucket_start)")?;
+        let mut by_time: std::collections::BTreeMap<String, (f64, f64, f64)> =
+            std::collections::BTreeMap::new();
         for row in stmt
             .query_map(params![limit_seconds], |row| {
                 Ok((
@@ -1545,29 +1546,34 @@ impl Repository {
     }
 
     pub fn cleanup_old_history(&self, history_days: u32) -> Result<usize, AppError> {
-        let deleted = self.connection.execute(
-            "DELETE FROM alert_events WHERE created_at < datetime('now', '-' || ?1 || ' days')",
-            params![history_days.to_string()],
+        let days = history_days.max(1).to_string();
+        let mut deleted = self.connection.execute(
+            "DELETE FROM alert_events WHERE datetime(created_at) < datetime('now', '-' || ?1 || ' days')",
+            params![days],
         )?;
 
-        let _ = self.connection.execute(
-            "DELETE FROM interface_samples WHERE sampled_at < datetime('now', '-' || ?1 || ' days')",
-            params![history_days.to_string()],
+        deleted += self.connection.execute(
+            "DELETE FROM device_metrics WHERE datetime(sampled_at) < datetime('now', '-' || ?1 || ' days')",
+            params![days],
         )?;
-        let _ = self.connection.execute(
-            "DELETE FROM template_metric_samples WHERE sampled_at < datetime('now', '-' || ?1 || ' days')",
-            params![history_days.to_string()],
+        deleted += self.connection.execute(
+            "DELETE FROM interface_samples WHERE datetime(sampled_at) < datetime('now', '-' || ?1 || ' days')",
+            params![days],
         )?;
-        let _ = self.connection.execute(
-            "DELETE FROM flow_records WHERE observed_at < datetime('now', '-5 minutes')",
+        deleted += self.connection.execute(
+            "DELETE FROM template_metric_samples WHERE datetime(sampled_at) < datetime('now', '-' || ?1 || ' days')",
+            params![days],
+        )?;
+        deleted += self.connection.execute(
+            "DELETE FROM flow_records WHERE datetime(observed_at) < datetime('now', '-5 minutes')",
             [],
         )?;
-        let _ = self.connection.execute(
-            "DELETE FROM aggregated_flows_1m WHERE bucket_start < datetime('now', '-24 hours')",
+        deleted += self.connection.execute(
+            "DELETE FROM aggregated_flows_1m WHERE datetime(bucket_start) < datetime('now', '-24 hours')",
             [],
         )?;
-        let _ = self.connection.execute(
-            "DELETE FROM aggregated_conversations_1m_v2 WHERE bucket_start < datetime('now', '-24 hours')",
+        deleted += self.connection.execute(
+            "DELETE FROM aggregated_conversations_1m_v2 WHERE datetime(bucket_start) < datetime('now', '-24 hours')",
             [],
         )?;
         self.enforce_flow_database_limit()?;
@@ -1588,11 +1594,15 @@ impl Repository {
         }
 
         self.connection.execute(
-            "DELETE FROM aggregated_flows_1m WHERE bucket_start IN (SELECT bucket_start FROM aggregated_flows_1m ORDER BY bucket_start ASC LIMIT 1440)",
+            "DELETE FROM aggregated_flows_1m WHERE bucket_start IN (SELECT bucket_start FROM aggregated_flows_1m ORDER BY datetime(bucket_start) ASC LIMIT 1440)",
             [],
         )?;
         self.connection.execute(
-            "DELETE FROM flow_records WHERE id IN (SELECT id FROM flow_records ORDER BY observed_at ASC LIMIT 10000)",
+            "DELETE FROM aggregated_conversations_1m_v2 WHERE rowid IN (SELECT rowid FROM aggregated_conversations_1m_v2 ORDER BY datetime(bucket_start) ASC LIMIT 10000)",
+            [],
+        )?;
+        self.connection.execute(
+            "DELETE FROM flow_records WHERE id IN (SELECT id FROM flow_records ORDER BY datetime(observed_at) ASC LIMIT 10000)",
             [],
         )?;
         self.connection.execute_batch("PRAGMA incremental_vacuum")?;
@@ -2092,7 +2102,7 @@ impl Repository {
             "SELECT id, device_id, alert_type, severity, details, created_at
              FROM alert_events
              WHERE device_id = ?1
-             ORDER BY created_at DESC
+             ORDER BY datetime(created_at) DESC, id DESC
              LIMIT ?2",
         )?;
         let rows: Vec<AlertEvent> = stmt
@@ -2176,7 +2186,7 @@ impl Repository {
              FROM alert_events a
              LEFT JOIN devices d ON d.id = a.device_id
              WHERE {where_clause}
-             ORDER BY a.created_at DESC, a.id DESC
+             ORDER BY datetime(a.created_at) DESC, a.id DESC
              LIMIT ? OFFSET ?"
         );
         let mut list_values = values;
@@ -2277,8 +2287,8 @@ impl Repository {
              FROM alert_events
              WHERE device_id = ?1
                AND alert_type = 'interface_error_spike'
-               AND created_at >= datetime('now', '-10 minutes')
-             ORDER BY created_at DESC
+               AND datetime(created_at) >= datetime('now', '-10 minutes')
+             ORDER BY datetime(created_at) DESC, id DESC
              LIMIT ?2",
         )?;
         let alerts: Vec<AlertEvent> = stmt
@@ -2793,5 +2803,114 @@ mod alert_history_tests {
         assert_eq!(repository.count_unacknowledged_alerts().unwrap(), 0);
         assert_eq!(repository.clear_alert_history(true).unwrap(), 3);
         assert_eq!(repository.clear_alert_history(false).unwrap(), 0);
+    }
+
+    #[test]
+    fn rfc3339_and_sqlite_timestamps_compare_sort_and_cleanup_consistently() {
+        let repository =
+            Repository::new(initialize_database(Path::new(":memory:")).unwrap()).unwrap();
+        let device = crate::device::DeviceConfig::new("192.0.2.50", "public");
+        let device_id = repository.save_device_config(&device).unwrap();
+
+        // Insert a same-day RFC3339 ('T') flow from 2 hours ago and a fresh one from 5 seconds ago.
+        let now = chrono::Utc::now();
+        let old_rfc3339 = (now - chrono::Duration::minutes(120)).to_rfc3339();
+        let fresh_rfc3339 = (now - chrono::Duration::seconds(5)).to_rfc3339();
+        repository
+            .save_flow_record(&FlowRecord {
+                exporter_ip: Some("192.0.2.50".into()),
+                source_ip: "10.0.0.1".into(),
+                destination_ip: "10.0.0.2".into(),
+                source_port: 1000,
+                destination_port: 443,
+                protocol: "TCP".into(),
+                bytes: 9_000,
+                packets: 9,
+                ingress_if_index: None,
+                egress_if_index: None,
+                tcp_flags: 0,
+                sampling_rate: 1,
+                dscp: 0,
+                bgp_next_hop: None,
+                l7_hostname: None,
+                observed_at: old_rfc3339.clone(),
+            })
+            .unwrap();
+        repository
+            .save_flow_record(&FlowRecord {
+                exporter_ip: Some("192.0.2.50".into()),
+                source_ip: "10.0.0.1".into(),
+                destination_ip: "10.0.0.3".into(),
+                source_port: 1001,
+                destination_port: 53,
+                protocol: "UDP".into(),
+                bytes: 500,
+                packets: 5,
+                ingress_if_index: None,
+                egress_if_index: None,
+                tcp_flags: 0,
+                sampling_rate: 1,
+                dscp: 0,
+                bgp_next_hop: None,
+                l7_hostname: None,
+                observed_at: fresh_rfc3339,
+            })
+            .unwrap();
+
+        // 60s window must include only the fresh UDP flow, not the 2-hour-old RFC3339 TCP flow.
+        let shares = repository.protocol_shares(60).unwrap();
+        assert_eq!(shares.len(), 1);
+        assert_eq!(shares[0].protocol, "UDP");
+        assert_eq!(shares[0].bytes, 500);
+
+        // Mixed 'T' (older) and ' ' (newer) alert timestamps must sort chronologically.
+        let older_t = (now - chrono::Duration::minutes(30)).to_rfc3339();
+        let newer_space = (now - chrono::Duration::minutes(5))
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string();
+        repository
+            .connection
+            .execute(
+                "INSERT INTO alert_events(device_id, alert_type, severity, details, created_at)
+                 VALUES (?1, 'OLDER_T', 'warning', 'old', ?2)",
+                params![device_id, older_t],
+            )
+            .unwrap();
+        repository
+            .connection
+            .execute(
+                "INSERT INTO alert_events(device_id, alert_type, severity, details, created_at)
+                 VALUES (?1, 'NEWER_SPACE', 'critical', 'new', ?2)",
+                params![device_id, newer_space],
+            )
+            .unwrap();
+        let history = repository.get_alert_history(device_id, 10).unwrap();
+        assert_eq!(history[0].alert_type, "NEWER_SPACE");
+        assert_eq!(history[1].alert_type, "OLDER_T");
+
+        // Cleanup removes >5min RFC3339 flow_records and expired device_metrics.
+        let expired_metric_ts = (now - chrono::Duration::days(40)).to_rfc3339();
+        repository
+            .save_device_metrics(&DeviceMetrics {
+                id: None,
+                device_id,
+                cpu_usage: Some(15),
+                memory_usage: Some(30),
+                memory_used_bytes: Some(1024),
+                sampled_at: expired_metric_ts,
+            })
+            .unwrap();
+        let deleted = repository.cleanup_old_history(30).unwrap();
+        assert!(deleted >= 2);
+        let remaining_flows: i64 = repository
+            .connection
+            .query_row("SELECT COUNT(*) FROM flow_records", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(remaining_flows, 1);
+        let remaining_metrics: i64 = repository
+            .connection
+            .query_row("SELECT COUNT(*) FROM device_metrics", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(remaining_metrics, 0);
     }
 }

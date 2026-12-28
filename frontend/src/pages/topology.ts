@@ -1,3 +1,4 @@
+import { esc } from "../shared/escape";
 import { TopologyMap, topologyRiskColor, type TopologySeverity, type TopologyMapNode, type TopologyMapEdge } from "../shared/topology-map";
 
 interface TopologyInterface {
@@ -94,7 +95,6 @@ if (!document.getElementById("topology-progress-styles")) {
 
 function t(key: string): string { return typeof window.t === "function" ? window.t(key) : key; }
 function tf(key: string, params: Record<string, string | number>): string { return typeof window.tf === "function" ? window.tf(key, params) : key; }
-function esc(value: unknown): string { return window.esc ? window.esc(value) : String(value ?? ""); }
 
 function setPlaceholder(key: string | null, params: Record<string, string | number> = {}, text: string | null = null): void {
     const box = document.getElementById("topology-empty");

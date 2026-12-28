@@ -92,28 +92,23 @@ impl PollingEngine {
         }
         let system = SystemMonitor::from_snmp_device_info(&info);
 
-        let interface_indexes = client.discover_interface_indexes(device)?;
+        let polled_interfaces = client.poll_interfaces_with_shared_session(device)?;
         let mut interfaces = Vec::new();
 
-        for if_index in interface_indexes {
-            match client.query_interface(device, if_index, None) {
-                Ok(interface) => {
-                    if device.id.is_some()
-                        && let Some(event) = self.repository.observe_port_link(
-                            device,
-                            interface.if_index,
-                            &interface.if_name,
-                            interface.if_admin_status,
-                            interface.if_oper_status,
-                            chrono::Utc::now().timestamp(),
-                        )?
-                    {
-                        self.alerts.publish(event);
-                    }
-                    interfaces.push(interface.into_sample(0));
-                }
-                Err(_) => continue,
+        for interface in polled_interfaces {
+            if device.id.is_some()
+                && let Some(event) = self.repository.observe_port_link(
+                    device,
+                    interface.if_index,
+                    &interface.if_name,
+                    interface.if_admin_status,
+                    interface.if_oper_status,
+                    chrono::Utc::now().timestamp(),
+                )?
+            {
+                self.alerts.publish(event);
             }
+            interfaces.push(interface.into_sample(0));
         }
 
         if interfaces.is_empty() {

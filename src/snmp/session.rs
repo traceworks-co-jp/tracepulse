@@ -59,6 +59,8 @@ impl RequestGate {
     }
 }
 
+const MAX_REQUEST_GATES: usize = 4096;
+
 pub struct SyncSession(snmp2::SyncSession, Arc<RequestGate>);
 
 fn target_gate(target: SocketAddr) -> Arc<RequestGate> {
@@ -70,28 +72,39 @@ fn target_gate(target: SocketAddr) -> Arc<RequestGate> {
 
     static GATES: OnceLock<Mutex<std::collections::HashMap<IpAddr, Arc<RequestGate>>>> =
         OnceLock::new();
-    GATES
+    let mut gates = GATES
         .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if gates.len() >= MAX_REQUEST_GATES && !gates.contains_key(&target.ip()) {
+        gates.retain(|_, gate| Arc::strong_count(gate) > 1);
+    }
+    gates
         .entry(target.ip())
         .or_insert_with(|| Arc::new(RequestGate::new(Duration::from_millis(251))))
         .clone()
 }
 
-fn pace(gate: &RequestGate) -> std::sync::MutexGuard<'_, Option<Instant>> {
-    let mut previous = gate
-        .last_request
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(sent) = *previous {
-        let remaining = gate.interval.saturating_sub(sent.elapsed());
-        if !remaining.is_zero() {
-            std::thread::sleep(remaining);
-        }
+fn pace(gate: &RequestGate) {
+    if gate.interval.is_zero() {
+        return;
     }
-    *previous = Some(Instant::now());
-    previous
+    let sleep_for = {
+        let mut next_allowed = gate
+            .last_request
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let now = Instant::now();
+        let scheduled = match *next_allowed {
+            Some(ready_at) if ready_at > now => ready_at,
+            _ => now,
+        };
+        *next_allowed = Some(scheduled + gate.interval);
+        scheduled.saturating_duration_since(now)
+    };
+    if !sleep_for.is_zero() {
+        std::thread::sleep(sleep_for);
+    }
 }
 
 impl SyncSession {
@@ -159,31 +172,26 @@ impl SyncSession {
         .with_auth(auth);
         let mut session = snmp2::SyncSession::new_v3(destination, Some(timeout), 1, security)
             .map_err(|_| AppError::Validation("SNMPv3 session initialization failed".into()))?;
-        let mut guard = pace(&gate);
-        let initialized = session.init();
-        *guard = Some(Instant::now());
-        initialized.map_err(|_| {
+        pace(&gate);
+        session.init().map_err(|_| {
             AppError::Validation("SNMPv3 engine discovery or authentication failed".into())
         })?;
-        drop(guard);
         Ok(Self(session, gate))
     }
 
     pub fn get(&mut self, oid: &[u32]) -> Result<Response<'_>, snmp2::Error> {
         let components: Vec<u64> = oid.iter().map(|value| u64::from(*value)).collect();
         let oid = Oid::from(&components).map_err(|_| snmp2::Error::AsnParse)?;
-        let mut guard = pace(&self.1);
+        pace(&self.1);
         let response = self.0.get(&oid);
-        *guard = Some(Instant::now());
         Self::response(response?)
     }
 
     pub fn getnext(&mut self, oid: &[u32]) -> Result<Response<'_>, snmp2::Error> {
         let components: Vec<u64> = oid.iter().map(|value| u64::from(*value)).collect();
         let oid = Oid::from(&components).map_err(|_| snmp2::Error::AsnParse)?;
-        let mut guard = pace(&self.1);
+        pace(&self.1);
         let response = self.0.getnext(&oid);
-        *guard = Some(Instant::now());
         Self::response(response?)
     }
 
@@ -194,9 +202,8 @@ impl SyncSession {
     ) -> Result<Response<'_>, snmp2::Error> {
         let components: Vec<u64> = oid.iter().map(|value| u64::from(*value)).collect();
         let oid = Oid::from(&components).map_err(|_| snmp2::Error::AsnParse)?;
-        let mut guard = pace(&self.1);
+        pace(&self.1);
         let response = self.0.getbulk(&[&oid], 0, max_repetitions);
-        *guard = Some(Instant::now());
         Self::response_preserving_exceptions(response?)
     }
 

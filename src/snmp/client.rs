@@ -716,17 +716,29 @@ impl SnmpClient {
     pub fn discover_interface_indexes(&self, device: &DeviceConfig) -> Result<Vec<u32>, AppError> {
         let mut session = self.open_session(device)?;
         let table = self.interface_table(&mut session)?;
+        self.discover_interface_indexes_on_session(&mut session, &table)
+    }
+
+    fn discover_interface_indexes_on_session(
+        &self,
+        session: &mut SyncSession,
+        table: &InterfaceTableTemplate,
+    ) -> Result<Vec<u32>, AppError> {
+        const MAX_DISCOVERED_INTERFACES: usize = 4096;
         // ifIndex テーブル (1.3.6.1.2.1.2.2.1.1) を GETNEXT でウォーク
         let prefix = parse_oid_string(&table.index)
             .ok_or_else(|| AppError::Validation("invalid interface index OID".into()))?;
         let mut current = prefix.to_vec();
         let mut indexes = Vec::new();
 
-        for _ in 0..64 {
+        for _ in 0..MAX_DISCOVERED_INTERFACES {
             let mut response = match session.getnext(&current) {
                 Ok(r) => r,
                 Err(_) => break,
             };
+            if response.error_status != 0 {
+                break;
+            }
 
             let Some((name, value)) = response.varbinds.next() else {
                 break;
@@ -738,13 +750,19 @@ impl SnmpClient {
                 Err(_) => break,
             };
 
-            // prefix を外れたら終了
-            if !oid.starts_with(&prefix) {
+            // prefix を外れたか非単調増加なら終了
+            if !oid.starts_with(&prefix) || oid <= current.as_slice() {
                 break;
             }
 
             let index = match value {
-                Value::Integer(v) => v as u32,
+                Value::Integer(v) => match u32::try_from(v) {
+                    Ok(valid) => valid,
+                    Err(_) => {
+                        current = oid.to_vec();
+                        continue;
+                    }
+                },
                 Value::Unsigned32(v) => v,
                 Value::Counter32(v) => v,
                 _ => {
@@ -765,7 +783,12 @@ impl SnmpClient {
                 let mut oid = prefix.clone();
                 oid.push(i);
                 if let Ok(mut r) = session.get(&oid)
-                    && r.varbinds.next().is_some()
+                    && r.error_status == 0
+                    && let Some((_, val)) = r.varbinds.next()
+                    && matches!(
+                        val,
+                        Value::Integer(v) if v > 0
+                    ) | matches!(val, Value::Unsigned32(v) | Value::Counter32(v) if v > 0)
                 {
                     indexes.push(i);
                 }
@@ -773,6 +796,25 @@ impl SnmpClient {
         }
 
         Ok(indexes)
+    }
+
+    pub fn poll_interfaces_with_shared_session(
+        &self,
+        device: &DeviceConfig,
+    ) -> Result<Vec<InterfaceMonitor>, AppError> {
+        let mut session = self.open_session(device)?;
+        let table = self.interface_table(&mut session)?;
+        let indexes = self
+            .discover_interface_indexes_on_session(&mut session, &table)
+            .unwrap_or_else(|_| vec![1, 2, 3]);
+        let mut interfaces = Vec::new();
+        for if_index in indexes {
+            if let Ok(iface) = self.query_interface_on_session(&mut session, &table, if_index, None)
+            {
+                interfaces.push(iface);
+            }
+        }
+        Ok(interfaces)
     }
 
     fn interface_table(
@@ -812,9 +854,18 @@ impl SnmpClient {
         if_name: Option<&str>,
     ) -> Result<InterfaceMonitor, AppError> {
         let table = self.interface_table(&mut session)?;
+        self.query_interface_on_session(&mut session, &table, if_index, if_name)
+    }
+
+    fn query_interface_on_session(
+        &self,
+        session: &mut SyncSession,
+        table: &InterfaceTableTemplate,
+        if_index: u32,
+        if_name: Option<&str>,
+    ) -> Result<InterfaceMonitor, AppError> {
         let oid_prefix = [1, 3, 6, 1, 2, 1, 2, 2, 1];
-        let admin_status = match query_u32(&mut session, &[1, 3, 6, 1, 2, 1, 2, 2, 1, 7, if_index])
-        {
+        let admin_status = match query_u32(session, &[1, 3, 6, 1, 2, 1, 2, 2, 1, 7, if_index]) {
             Ok(value) => Some(value),
             Err(error) => {
                 tracing::warn!(if_index,%error,"ifAdminStatus unavailable; port-down detection is unevaluated");
@@ -822,7 +873,7 @@ impl SnmpClient {
             }
         };
         let link_status = query_u32(
-            &mut session,
+            session,
             &oid_prefix
                 .iter()
                 .copied()
@@ -834,7 +885,7 @@ impl SnmpClient {
             0
         });
         let in_errors = query_u64(
-            &mut session,
+            session,
             &oid_prefix
                 .iter()
                 .copied()
@@ -843,7 +894,7 @@ impl SnmpClient {
         )
         .unwrap_or(0);
         let out_errors = query_u64(
-            &mut session,
+            session,
             &oid_prefix
                 .iter()
                 .copied()
@@ -852,7 +903,7 @@ impl SnmpClient {
         )
         .unwrap_or(0);
         let in_packets = query_u64(
-            &mut session,
+            session,
             &oid_prefix
                 .iter()
                 .copied()
@@ -861,7 +912,7 @@ impl SnmpClient {
         )
         .unwrap_or(0);
         let out_packets = query_u64(
-            &mut session,
+            session,
             &oid_prefix
                 .iter()
                 .copied()
@@ -870,7 +921,7 @@ impl SnmpClient {
         )
         .unwrap_or(0);
         let in_discards = query_u64(
-            &mut session,
+            session,
             &oid_prefix
                 .iter()
                 .copied()
@@ -879,7 +930,7 @@ impl SnmpClient {
         )
         .unwrap_or(0);
         let out_discards = query_u64(
-            &mut session,
+            session,
             &oid_prefix
                 .iter()
                 .copied()
@@ -888,34 +939,40 @@ impl SnmpClient {
         )
         .unwrap_or(0);
         // EtherLike-MIB dot3StatsLateCollisions（duplexミスマッチ検知に使用）
-        let late_collisions = query_u64(
-            &mut session,
-            &[1u32, 3, 6, 1, 2, 1, 10, 7, 2, 1, 8, if_index],
-        )
-        .unwrap_or(0);
+        let late_collisions =
+            query_u64(session, &[1u32, 3, 6, 1, 2, 1, 10, 7, 2, 1, 8, if_index]).unwrap_or(0);
         // EtherLike-MIB (RFC 3635) 破損パケット内訳 OID
-        let fcs_errors = query_u64(
-            &mut session,
-            &[1u32, 3, 6, 1, 2, 1, 10, 7, 2, 1, 3, if_index],
-        )
-        .unwrap_or(0);
-        let alignment_errors = query_u64(
-            &mut session,
-            &[1u32, 3, 6, 1, 2, 1, 10, 7, 2, 1, 2, if_index],
-        )
-        .unwrap_or(0);
-        let frame_too_longs = query_u64(
-            &mut session,
-            &[1u32, 3, 6, 1, 2, 1, 10, 7, 2, 1, 13, if_index],
-        )
-        .unwrap_or(0);
-        let internal_mac_receive_errors = query_u64(
-            &mut session,
-            &[1u32, 3, 6, 1, 2, 1, 10, 7, 2, 1, 16, if_index],
-        )
-        .unwrap_or(0);
-        let in_octets = query_u64(&mut session, &indexed_oid(&table.in_octets, if_index)?)?;
-        let out_octets = query_u64(&mut session, &indexed_oid(&table.out_octets, if_index)?)?;
+        let fcs_errors =
+            query_u64(session, &[1u32, 3, 6, 1, 2, 1, 10, 7, 2, 1, 3, if_index]).unwrap_or(0);
+        let alignment_errors =
+            query_u64(session, &[1u32, 3, 6, 1, 2, 1, 10, 7, 2, 1, 2, if_index]).unwrap_or(0);
+        let frame_too_longs =
+            query_u64(session, &[1u32, 3, 6, 1, 2, 1, 10, 7, 2, 1, 13, if_index]).unwrap_or(0);
+        let internal_mac_receive_errors =
+            query_u64(session, &[1u32, 3, 6, 1, 2, 1, 10, 7, 2, 1, 16, if_index]).unwrap_or(0);
+        // Prefer 64-bit IF-MIB ifHCInOctets / ifHCOutOctets when using standard RFC octet OIDs.
+        let in_octets = if table.in_octets == "1.3.6.1.2.1.2.2.1.10" {
+            query_u64(session, &[1u32, 3, 6, 1, 2, 1, 31, 1, 1, 1, 6, if_index])
+                .or_else(|_| query_u64(session, &indexed_oid(&table.in_octets, if_index)?))?
+        } else {
+            query_u64(session, &indexed_oid(&table.in_octets, if_index)?)?
+        };
+        let out_octets = if table.out_octets == "1.3.6.1.2.1.2.2.1.16" {
+            query_u64(session, &[1u32, 3, 6, 1, 2, 1, 31, 1, 1, 1, 10, if_index])
+                .or_else(|_| query_u64(session, &indexed_oid(&table.out_octets, if_index)?))?
+        } else {
+            query_u64(session, &indexed_oid(&table.out_octets, if_index)?)?
+        };
+        // Collect real link speed via ifHighSpeed (Mbps) with fallback to ifSpeed (bps).
+        let speed_bps = query_u64(session, &[1u32, 3, 6, 1, 2, 1, 31, 1, 1, 1, 15, if_index])
+            .ok()
+            .filter(|&mbps| mbps > 0)
+            .map(|mbps| mbps.saturating_mul(1_000_000))
+            .or_else(|| {
+                query_u64(session, &[1u32, 3, 6, 1, 2, 1, 2, 2, 1, 5, if_index])
+                    .ok()
+                    .filter(|&bps| bps > 0 && bps < u32::MAX as u64)
+            });
 
         let resolved_name = match if_name {
             Some(name) => name.to_string(),
@@ -923,16 +980,16 @@ impl SnmpClient {
                 let name_oid = indexed_oid(&table.name, if_index)?;
                 let if_name_oid = [1u32, 3, 6, 1, 2, 1, 31, 1, 1, 1, 1, if_index];
                 let if_descr_oid = [1u32, 3, 6, 1, 2, 1, 2, 2, 1, 2, if_index];
-                query_string(&mut session, &if_name_oid)
+                query_string(session, &if_name_oid)
                     .ok()
                     .filter(|name| !name.trim().is_empty())
                     .or_else(|| {
-                        query_string(&mut session, &if_descr_oid)
+                        query_string(session, &if_descr_oid)
                             .ok()
                             .filter(|name| !name.trim().is_empty())
                     })
                     .or_else(|| {
-                        query_string(&mut session, &name_oid)
+                        query_string(session, &name_oid)
                             .ok()
                             .filter(|name| !name.trim().is_empty())
                     })
@@ -959,6 +1016,7 @@ impl SnmpClient {
             out_octets,
         );
         interface.if_admin_status = admin_status;
+        interface.speed_bps = speed_bps;
         Ok(interface)
     }
 
@@ -3793,9 +3851,36 @@ oid = "1.3.6.1.4.1.65000.4.0"
 
     #[test]
     fn rfc_and_custom_interface_templates_preserve_traffic_and_link_status() {
-        for (sys_object_id, name_oid, status, expected_status) in [
-            ("1.3.6.1.4.1.65001.1", "1.3.6.1.2.1.2.2.1.2.7", 1, "up"),
-            ("1.3.6.1.4.1.65000.1", "1.3.6.1.2.1.31.1.1.1.1.7", 2, "down"),
+        for (
+            sys_object_id,
+            name_oid,
+            status,
+            expected_status,
+            use_hc_counters,
+            expected_in,
+            expected_out,
+            expected_speed_bps,
+        ) in [
+            (
+                "1.3.6.1.4.1.65001.1",
+                "1.3.6.1.2.1.2.2.1.2.7",
+                1,
+                "up",
+                false,
+                100u64,
+                200u64,
+                100_000_000u64,
+            ),
+            (
+                "1.3.6.1.4.1.65000.1",
+                "1.3.6.1.2.1.31.1.1.1.1.7",
+                2,
+                "down",
+                true,
+                5_000_000_000u64,
+                6_000_000_000u64,
+                10_000_000_000u64,
+            ),
         ] {
             let registry = TemplateRegistry::load(
                 &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -3823,9 +3908,22 @@ oid = "1.3.6.1.4.1.65000.4.0"
                 ("1.3.6.1.2.1.10.7.2.1.2.7", tlv(0x41, &[0])),
                 ("1.3.6.1.2.1.10.7.2.1.13.7", tlv(0x41, &[0])),
                 ("1.3.6.1.2.1.10.7.2.1.16.7", tlv(0x41, &[0])),
-                ("1.3.6.1.2.1.2.2.1.10.7", tlv(0x41, &[100])),
-                ("1.3.6.1.2.1.2.2.1.16.7", tlv(0x41, &[0, 200])),
             ];
+            if use_hc_counters {
+                replies.push(("1.3.6.1.2.1.31.1.1.1.6.7", unsigned(0x46, expected_in)));
+                replies.push(("1.3.6.1.2.1.31.1.1.1.10.7", unsigned(0x46, expected_out)));
+                replies.push((
+                    "1.3.6.1.2.1.31.1.1.1.15.7",
+                    unsigned(0x42, expected_speed_bps / 1_000_000),
+                ));
+            } else {
+                replies.push(("1.3.6.1.2.1.31.1.1.1.6.7", tlv(0x80, &[])));
+                replies.push(("1.3.6.1.2.1.2.2.1.10.7", unsigned(0x41, expected_in)));
+                replies.push(("1.3.6.1.2.1.31.1.1.1.10.7", tlv(0x80, &[])));
+                replies.push(("1.3.6.1.2.1.2.2.1.16.7", unsigned(0x41, expected_out)));
+                replies.push(("1.3.6.1.2.1.31.1.1.1.15.7", tlv(0x80, &[])));
+                replies.push(("1.3.6.1.2.1.2.2.1.5.7", unsigned(0x42, expected_speed_bps)));
+            }
             if name_oid != "1.3.6.1.2.1.31.1.1.1.1.7" {
                 replies.push(("1.3.6.1.2.1.31.1.1.1.1.7", tlv(0x04, b"")));
             }
@@ -3839,12 +3937,13 @@ oid = "1.3.6.1.4.1.65000.4.0"
             assert_eq!(interface.if_admin_status, Some(1));
             assert_eq!(interface.if_oper_status, Some(u32::from(status)));
             assert_eq!(interface.link_status, expected_status);
-            assert_eq!(interface.in_octets, 100);
-            assert_eq!(interface.out_octets, 200);
+            assert_eq!(interface.in_octets, expected_in);
+            assert_eq!(interface.out_octets, expected_out);
+            assert_eq!(interface.speed_bps, Some(expected_speed_bps));
             assert_eq!(interface.in_errors, 0);
             let sample = interface.into_sample(1);
             assert_eq!(sample.if_index, 7);
-            assert_eq!(sample.in_octets, 100);
+            assert_eq!(sample.in_octets, expected_in);
         }
     }
 
