@@ -271,17 +271,6 @@ function initializeSettingsTabs(): void {
     const header = main?.querySelector(".settings-page-heading");
     if (!main || !header) return;
 
-    const utility = header.querySelector(".settings-page-utilities");
-    if (utility && !utility.querySelector("#settings-setup-guide")) {
-        const setup = document.createElement("a");
-        setup.id = "settings-setup-guide";
-        setup.className = "btn";
-        setup.href = "/setup";
-        setup.dataset.i18n = "setup_guide";
-        setup.textContent = t("setup_guide");
-        utility.append(setup);
-    }
-
     const tabData: { id: SettingsTab; key: string; fallback: string }[] = [
         { id: "monitoring", key: "settings_tab_monitoring", fallback: "Monitoring & Thresholds" },
         { id: "notifications", key: "settings_tab_notifications", fallback: "Alerts & Notifications" },

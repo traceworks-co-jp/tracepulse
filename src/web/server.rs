@@ -4420,7 +4420,7 @@ fn page_device_detail(
     }
 
     html.push_str("<main><div style='display:flex;align-items:center;gap:1rem;margin-bottom:1rem;flex-wrap:wrap'>\
-         <a href='/' style='color:#94a3b8;font-size:.85rem;text-decoration:none' data-i18n='nav_dashboard'>&#8592; Dashboard</a>\
+         <a href='/' class='device-back-link' data-i18n='nav_dashboard'>&#8592; Dashboard</a>\
          <h1 id='dev-title' style='margin:0'>Loading...</h1>\
          <span id='dev-status' class='status-unknown'>unknown</span>\
          <span id='device-refresh' style='font-size:.8rem;color:#64748b;margin-left:auto'>Device data auto-refresh: 30s • Updated: --:--:--</span>\
@@ -5096,6 +5096,9 @@ const COMMON_CSS: &str = "<style>
     body main tr:hover td { background:rgba(56,197,178,.06); }
     html[data-theme='light'] body main tr:hover td { background:#eff8f7; }
     body main a { color:var(--tp-accent); }
+    body main a.device-back-link { color:var(--tp-muted); font-size:.85rem; font-weight:500; text-decoration:none; }
+    body main a.device-back-link:hover { color:var(--tp-accent); text-decoration:underline; }
+    html[data-theme='light'] body main a.device-back-link { color:#475569; }
     body main :is(.field-hint,.host-hint,.diag-note,.fx-hint,.fx-summary) { color:var(--tp-muted); }
     @media(max-width:760px) { body main { margin:1.25rem auto 2rem; } body main h1 { font-size:1.45rem; } body main .field-row, body main .hardware-oid-fields, body main .diag-grid { grid-template-columns:1fr; } body main .actions { align-items:stretch; } }
 </style>";
@@ -5282,7 +5285,7 @@ const SNMP_CONNECTION_HTML: &str = "<section class='settings-section'>
 </section>";
 
 const SETTINGS_HTML: &str = "<main>
-<header class='settings-page-heading'><div><h1 data-i18n='settings_title'>Settings</h1><p data-i18n='settings_intro'>Manage monitoring, thresholds and retention settings.</p></div><div class='settings-page-utilities'><span id='settings-last-refreshed'></span><button id='settings-refresh' type='button' class='btn'><span data-i18n='settings_refresh_core'>Reload monitoring settings</span></button><a id='settings-setup-guide' class='btn' href='/setup' data-i18n='setup_guide'>Setup Guide</a></div></header>
+<header class='settings-page-heading'><div><h1 data-i18n='settings_title'>Settings</h1><p data-i18n='settings_intro'>Manage monitoring, thresholds and retention settings.</p></div><div class='settings-page-utilities'><span id='settings-last-refreshed'></span><button id='settings-refresh' type='button' class='btn'><span data-i18n='settings_refresh_core'>Reload monitoring settings</span></button><button id='settings-setup-guide' type='button' class='btn btn-secondary setup-launch' data-i18n='setup_guide'>Setup Guide</button></div></header>
 
 <div class='settings-section'>
   <h2 data-i18n='polling'>Polling</h2>

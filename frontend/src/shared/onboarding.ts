@@ -28,12 +28,12 @@ export function initializeOnboarding(auto = false): void {
         .setup-dialog form{display:grid;gap:12px}.setup-dialog label{display:grid;gap:6px}
         .setup-dialog input:not([type=checkbox]),.setup-dialog select{box-sizing:border-box;width:100%;min-width:0;padding:10px;border-radius:4px;border:1px solid var(--border,#64748b);background:var(--input-bg,#0f172a);color:inherit}
         .setup-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;margin-top:20px}
-        .setup-dialog button,.setup-launch{padding:8px 14px;cursor:pointer;border-radius:4px;border:1px solid var(--border,#64748b);background:var(--input-bg,#0f172a);color:inherit;white-space:normal}
+        .setup-dialog button,.setup-launch:not(#settings-setup-guide){padding:8px 14px;cursor:pointer;border-radius:4px;border:1px solid var(--border,#64748b);background:var(--input-bg,#0f172a);color:inherit;white-space:normal}
         .setup-dialog button:disabled{opacity:.5;cursor:default}.setup-dialog .setup-primary{background:#0369a1;color:white;border-color:#0369a1}
         .setup-dialog .setup-results{display:grid;gap:8px;max-height:220px;overflow:auto;padding:8px 0}
         .setup-dialog .setup-device{display:flex;align-items:center;gap:10px;overflow-wrap:anywhere}.setup-dialog progress{width:100%}
-        .setup-dialog [role=alert]{color:#f87171}.setup-step{font-size:.85rem}.setup-launch{margin-bottom:16px}
-        :root[data-theme=light] .setup-dialog{background:#fff;color:#1e293b}:root[data-theme=light] .setup-dialog input,:root[data-theme=light] .setup-dialog select,:root[data-theme=light] .setup-dialog button:not(.setup-primary),:root[data-theme=light] .setup-launch{background:#f1f5f9;color:#1e293b}
+        .setup-dialog [role=alert]{color:#f87171}.setup-step{font-size:.85rem}.setup-launch:not(#settings-setup-guide){margin-bottom:16px}
+        :root[data-theme=light] .setup-dialog{background:#fff;color:#1e293b}:root[data-theme=light] .setup-dialog input,:root[data-theme=light] .setup-dialog select,:root[data-theme=light] .setup-dialog button:not(.setup-primary),:root[data-theme=light] .setup-launch:not(#settings-setup-guide){background:#f1f5f9;color:#1e293b}
         @media(max-width:480px){.setup-dialog{padding:16px}.setup-actions button{flex:1 1 auto}}
     `;
     document.head.append(style);
@@ -220,13 +220,16 @@ export function initializeOnboarding(auto = false): void {
         choosingLanguage = selectLanguage;
         dialog.showModal(); render();
     };
-    const launch = document.createElement("button");
-    launch.className = "setup-launch";
-    launch.type = "button";
-    launch.textContent = text("guide");
+    const existingLaunch = document.querySelector<HTMLButtonElement>("#settings-setup-guide");
+    const launch = existingLaunch ?? document.createElement("button");
+    if (!existingLaunch) {
+        launch.className = "setup-launch";
+        launch.type = "button";
+        launch.textContent = text("guide");
+        document.querySelector("main h1")?.after(launch);
+    }
     launch.hidden = auto && dismissed;
     launch.addEventListener("click", () => open());
-    document.querySelector("main h1")?.after(launch);
     window.addEventListener("tracepulse-language-change", () => { launch.textContent = text("guide"); if (dialog.open && step !== 1) render(); });
     if (auto) {
         if (!dismissed) void request<FoundDevice[]>("/api/devices", controller.signal).then((existing) => { if (existing.length === 0) open(true); }).catch(() => { /* keep normal dashboard available */ });
