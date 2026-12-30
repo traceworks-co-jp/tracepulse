@@ -39,6 +39,19 @@ pub fn run_as_service(
 
 fn run_inner(service: Option<ServiceContext>) -> Result<(), AppError> {
     let args: Vec<String> = std::env::args().collect();
+    if service.is_none() {
+        match parse_info_flag(&args) {
+            Some("help") => {
+                println!("{}", help_text());
+                return Ok(());
+            }
+            Some("version") => {
+                println!("{}", version_text());
+                return Ok(());
+            }
+            _ => {}
+        }
+    }
     let mode = parse_mode(&args);
 
     let data_dir = data_dir();
@@ -64,6 +77,37 @@ fn run_inner(service: Option<ServiceContext>) -> Result<(), AppError> {
             None => runner.run_web(),
         },
     }
+}
+
+fn parse_info_flag(args: &[String]) -> Option<&'static str> {
+    for arg in args.iter().skip(1) {
+        if arg == "--help" || arg == "-h" {
+            return Some("help");
+        }
+        if arg == "--version" || arg == "-V" {
+            return Some("version");
+        }
+    }
+    None
+}
+
+fn help_text() -> String {
+    format!(
+        "TracePulse Community {}\n\
+         Usage: tracepulse [--web | --cli] [--port <1-65535>] [--help] [--version]\n\
+         \n\
+         Options:\n\
+           --web             Run in WebGUI mode (default)\n\
+           --cli             Run in terminal UI mode\n\
+           --port <PORT>     Override WebGUI listening port (1-65535)\n\
+           -h, --help        Show this help message and exit\n\
+           -V, --version     Show version information and exit",
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+fn version_text() -> String {
+    format!("tracepulse {}", env!("CARGO_PKG_VERSION"))
 }
 
 fn parse_mode(args: &[String]) -> AppMode {
@@ -175,6 +219,18 @@ mod startup_tests {
         for value in ["0", "-1", "65536", "9090.5", "'abc'"] {
             assert!(toml::from_str::<AppConfig>(&format!("[web]\nport = {value}\n")).is_err());
         }
+    }
+
+    #[test]
+    fn info_flags_are_parsed_before_runtime_modes() {
+        assert_eq!(parse_info_flag(&arguments(&["tracepulse", "--help"])), Some("help"));
+        assert_eq!(parse_info_flag(&arguments(&["tracepulse", "-h"])), Some("help"));
+        assert_eq!(parse_info_flag(&arguments(&["tracepulse", "--version"])), Some("version"));
+        assert_eq!(parse_info_flag(&arguments(&["tracepulse", "-V"])), Some("version"));
+        assert_eq!(parse_info_flag(&arguments(&["tracepulse", "--web"])), None);
+        assert_eq!(parse_info_flag(&arguments(&["tracepulse", "--cli"])), None);
+        assert!(help_text().contains("Usage: tracepulse"));
+        assert!(version_text().starts_with("tracepulse "));
     }
 }
 
