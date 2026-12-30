@@ -51,7 +51,11 @@ pub fn interface_error_rate(
         .checked_sub(previous.in_packets)?
         .saturating_add(current.out_packets.checked_sub(previous.out_packets)?);
     let total = packets.saturating_add(errors);
-    (total > 0).then(|| (errors as f64 / total as f64) * 100.0)
+    if total > 0 {
+        Some((errors as f64 / total as f64) * 100.0)
+    } else {
+        None
+    }
 }
 
 pub fn device_status_transition_alert(
