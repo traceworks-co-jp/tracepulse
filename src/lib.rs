@@ -223,10 +223,22 @@ mod startup_tests {
 
     #[test]
     fn info_flags_are_parsed_before_runtime_modes() {
-        assert_eq!(parse_info_flag(&arguments(&["tracepulse", "--help"])), Some("help"));
-        assert_eq!(parse_info_flag(&arguments(&["tracepulse", "-h"])), Some("help"));
-        assert_eq!(parse_info_flag(&arguments(&["tracepulse", "--version"])), Some("version"));
-        assert_eq!(parse_info_flag(&arguments(&["tracepulse", "-V"])), Some("version"));
+        assert_eq!(
+            parse_info_flag(&arguments(&["tracepulse", "--help"])),
+            Some("help")
+        );
+        assert_eq!(
+            parse_info_flag(&arguments(&["tracepulse", "-h"])),
+            Some("help")
+        );
+        assert_eq!(
+            parse_info_flag(&arguments(&["tracepulse", "--version"])),
+            Some("version")
+        );
+        assert_eq!(
+            parse_info_flag(&arguments(&["tracepulse", "-V"])),
+            Some("version")
+        );
         assert_eq!(parse_info_flag(&arguments(&["tracepulse", "--web"])), None);
         assert_eq!(parse_info_flag(&arguments(&["tracepulse", "--cli"])), None);
         assert!(help_text().contains("Usage: tracepulse"));
