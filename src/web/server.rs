@@ -1000,7 +1000,8 @@ fn handle_connection(stream: TcpStream, context: ConnectionContext) -> Result<()
         );
     }
 
-    if (clean_path == "/api/alerts" || clean_path.starts_with("/api/alerts/"))
+    if web_extension.is_none()
+        && (clean_path == "/api/alerts" || clean_path.starts_with("/api/alerts/"))
         && req.method == "POST"
         && !community_request_allowed(&req.headers, authority.as_deref(), true)
     {
@@ -9273,6 +9274,83 @@ mod tests {
             Some("127.0.0.1:8080"),
             false
         ));
+    }
+
+    #[test]
+    fn enterprise_extension_alert_post_bypasses_community_origin_guard() {
+        use super::{
+            ConnectionContext, WebExtensionProvider, WebExtensionResponse, WebServer,
+            handle_connection,
+        };
+        use std::collections::HashMap;
+        use std::io::{Read, Write};
+        use std::net::{TcpListener, TcpStream};
+        use std::sync::Arc;
+
+        struct AllowAlert;
+        impl WebExtensionProvider for AllowAlert {
+            fn handle_request(
+                &self,
+                method: &str,
+                path: &str,
+                _: &str,
+                _: &str,
+            ) -> Option<WebExtensionResponse> {
+                (method == "POST" && path == "/api/alerts/ack-all").then(|| WebExtensionResponse {
+                    status: "200 OK".into(),
+                    content_type: "application/json".into(),
+                    body: r#"{"ok":true}"#.into(),
+                    no_cache: true,
+                })
+            }
+            fn authorize_request(
+                &self,
+                _: &str,
+                _: &str,
+                _: &HashMap<String, String>,
+                _: &str,
+            ) -> Result<(), WebExtensionResponse> {
+                Ok(())
+            }
+        }
+
+        let connection = initialize_database(std::path::Path::new(":memory:")).unwrap();
+        let server = WebServer::with_limits(
+            "127.0.0.1",
+            0,
+            AppConfig::default(),
+            Repository::new(connection).unwrap(),
+            WebLimits::unrestricted(),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = listener.local_addr().unwrap();
+        let worker = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            handle_connection(
+                stream,
+                ConnectionContext {
+                    repo: Arc::clone(&server.repository),
+                    jobs: Arc::clone(&server.jobs),
+                    cfg: Arc::clone(&server.config),
+                    cfg_path: server.config_path.clone(),
+                    limits: server.limits,
+                    web_extension: Some(Arc::new(AllowAlert)),
+                    community_notifications: None,
+                    authority: Some("127.0.0.1:18080".into()),
+                },
+            )
+            .unwrap();
+        });
+        let mut client = TcpStream::connect(endpoint).unwrap();
+        client
+            .write_all(
+                b"POST /api/alerts/ack-all HTTP/1.1\r\nHost: 192.0.2.10:8443\r\nOrigin: https://192.0.2.10:8443\r\nContent-Length: 2\r\n\r\n{}",
+            )
+            .unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        worker.join().unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 OK"), "got: {response}");
     }
 }
 
