@@ -49,7 +49,7 @@ jobs:
             archive: tracepulse-windows-x86_64.zip
             binary: tracepulse.exe
           - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
+            target: x86_64-unknown-linux-musl
             archive: tracepulse-linux-x86_64.tar.gz
             binary: tracepulse
           - os: macos-latest
@@ -94,8 +94,28 @@ jobs:
           npm run build:web
           git diff --exit-code -- frontend/dist
 
+      - name: Install musl toolchain
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+
       - name: Build release binary
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
         run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Verify Linux binary is statically linked
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="target/${{ matrix.target }}/release/${{ matrix.binary }}"
+          file_out="$(file "$bin")"
+          echo "$file_out"
+          [[ "$file_out" == *"ELF 64-bit"* && ( "$file_out" == *"statically linked"* || "$file_out" == *"static-pie linked"* ) ]]
+          ! readelf -l "$bin" | grep -q 'INTERP'
+          ! readelf -V "$bin" 2>/dev/null | grep -q 'GLIBC_'
 
       - name: Check Windows signing configuration
         if: runner.os == 'Windows'
